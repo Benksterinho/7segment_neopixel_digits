@@ -25,14 +25,25 @@ The current firmware is configured for a WS2812B / NeoPixel chain with this
 module layout, in data order:
 
 ```text
-DD:D.D.
+DD:D.D
 ```
 
-That is four digit modules, one colon, and two decimal points. With four
-pixels per digit segment and one pixel per dot, this configuration requires
-**116 LEDs**. The layout and pixel counts describe the physical hardware; they
-must match the modules and wiring in the chain. They are not inferred from the
-text being displayed.
+That is four seven-segment digit modules, one colon, and one decimal point
+between the third and fourth digits. With four pixels per segment and one
+pixel per dot, this configuration requires **115 LEDs** (28 segments x 4
+pixels, two colon pixels, and one decimal-point pixel). The root MQTT firmware
+and BLE facilitator use the same non-secret geometry in
+[include/display_hardware.h](include/display_hardware.h). The LED count is
+derived from the layout with `Modular7Segment::requiredLeds()`.
+
+The default overall brightness is 179/255 (approximately 70%). Colon and
+decimal-point color channels are scaled to 110% of digit channels, capped at
+255 before the overall brightness is applied. Saturated channels therefore
+cannot become brighter. Saved brightness settings take precedence.
+
+The layout describes physical modules in DIN-to-DOUT order; it is not inferred
+from the text being displayed. A valid layout and matching buffer size cannot
+confirm that the physical modules, LED count, data direction, or wiring match.
 
 The main firmware runs on an ESP32 and combines:
 
@@ -50,9 +61,9 @@ The main firmware runs on an ESP32 and combines:
 - **OTA updates:** firmware can be uploaded over Wi-Fi after initial USB
   setup.
 
-The root application is configured for the Wemos D1 Mini32 on GPIO 27 by
-default. A separate ESP32-C3 Super Mini PlatformIO environment uses GPIO 4.
-These are project defaults, not universal pin assignments.
+The shared hardware configuration falls back to GPIO 27 for the Wemos D1
+Mini32. The ESP32-C3 Super Mini PlatformIO environments override it with GPIO
+4. These are project defaults, not universal pin assignments.
 
 ## Use it in your own build
 
@@ -86,6 +97,8 @@ Useful starting points:
   chain order, data path, and power.
 - [MQTT / Home Assistant guide](docs/MQTT.md): configuration, topics, and
   integration behavior.
+- [BLE facilitator and desktop app](desktop/README.md): local Bluetooth
+  controls, LED diagnostic, Linux setup and macOS handoff.
 
 ## Build and configure the Lab firmware
 
@@ -139,6 +152,8 @@ lib/                      Modular7Segment and Home Assistant light-state code
 src/                      Lab application, display modes, MQTT, network, sensors
 test/                     Unit tests and standalone LED hardware checks
 docs/                     Hardware checklist and MQTT reference
+ble/                      BLE facilitator firmware and host tests
+desktop/                  Local facilitator GUI and tests
 ```
 
 The standalone hardware tests are intentionally simpler than the Lab

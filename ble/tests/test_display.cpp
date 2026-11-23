@@ -1,0 +1,247 @@
+#include "display_controller.h"
+#include "timer_manager.h"
+#include "display_hardware.h"
+#include <Modular7Segment.h>
+#include <Arduino.h>
+#include <cassert>
+
+FakeSerial Serial;
+Adafruit_NeoPixel* Adafruit_NeoPixel::last = nullptr;
+static uint32_t now_ms;
+uint32_t millis() { return now_ms; }
+
+static bool allPixelsAre(uint16_t first, uint16_t last, uint32_t color) {
+  for (uint16_t pixel = first; pixel < last; ++pixel) {
+    if (Adafruit_NeoPixel::last->pixels[pixel] != color) return false;
+  }
+  return true;
+}
+
+int main() {
+#if defined(EXPECTED_LED_DATA_PIN)
+  static_assert(DisplayHardware::DATA_PIN == EXPECTED_LED_DATA_PIN,
+                "The shared display data pin must honor the board selection");
+#endif
+  static_assert(DisplayHardware::LED_COUNT == 115,
+                "The confirmed display chain must require 115 LEDs");
+  static_assert(Modular7Segment::requiredLeds("D0", 4, 1) == 0,
+                "Invalid inline pixel counts must be rejected");
+  static_assert(Modular7Segment::requiredLeds("DD:X.D", 4, 1) == 0,
+                "Invalid module characters must be rejected");
+  static_assert(Modular7Segment::requiredLeds("D4D4:D2D2", 4, 1) == 86,
+                "Inline per-module pixel counts must remain supported");
+  static_assert(
+      DisplayHardware::layoutMatchesModuleSequence("D4D4:1D4.1D4", "DD:D.D"),
+      "Inline pixel counts must preserve the module sequence");
+  static_assert(
+      !DisplayHardware::layoutMatchesModuleSequence("DD:DD", "DD:D.D"),
+      "Clock and temperature layouts must include their punctuation modules");
+
+  DisplayController display;
+  assert(display.begin());
+  assert(Adafruit_NeoPixel::last->numPixels() == DisplayHardware::LED_COUNT);
+  assert(allPixelsAre(0, DisplayHardware::LED_COUNT, 0));
+
+  Modular7Segment renderer(
+      *Adafruit_NeoPixel::last, DisplayHardware::LAYOUT,
+      DisplayHardware::PIXELS_PER_SEGMENT, DisplayHardware::PIXELS_PER_DOT,
+      DisplayHardware::DOT_BRIGHTNESS_PERCENT);
+  assert(renderer.isValid());
+  assert(renderer.requiredLeds() == DisplayHardware::LED_COUNT);
+  Modular7Segment invalid_renderer(
+      *Adafruit_NeoPixel::last, "DD:X.D", DisplayHardware::PIXELS_PER_SEGMENT,
+      DisplayHardware::PIXELS_PER_DOT);
+  assert(!invalid_renderer.isValid());
+  const uint32_t frame_color = Adafruit_NeoPixel::last->Color(1, 2, 3);
+
+  renderer.printString("12:34", frame_color);
+  assert(allPixelsAre(0, 20, 0));
+  assert(allPixelsAre(20, 28, frame_color));
+  assert(allPixelsAre(28, 40, frame_color));
+  assert(allPixelsAre(40, 44, 0));
+  assert(allPixelsAre(44, 52, frame_color));
+  assert(allPixelsAre(52, 56, 0));
+  assert(allPixelsAre(56, 58, frame_color));
+  assert(allPixelsAre(58, 62, frame_color));
+  assert(allPixelsAre(62, 66, 0));
+  assert(allPixelsAre(66, 70, frame_color));
+  assert(allPixelsAre(70, 74, 0));
+  assert(allPixelsAre(74, 86, frame_color));
+  assert(allPixelsAre(86, 87, 0));
+  assert(allPixelsAre(87, 95, 0));
+  assert(allPixelsAre(95, 103, frame_color));
+  assert(allPixelsAre(103, 107, 0));
+  assert(allPixelsAre(107, 115, frame_color));
+
+  const uint32_t digit_color = Adafruit_NeoPixel::last->Color(100, 50, 25);
+  const uint32_t dot_color = Adafruit_NeoPixel::last->Color(110, 55, 28);
+  renderer.printString("88:8.8", digit_color);
+  assert(allPixelsAre(0, 56, digit_color));
+  assert(allPixelsAre(56, 58, dot_color));
+  assert(allPixelsAre(58, 86, digit_color));
+  assert(allPixelsAre(86, 87, dot_color));
+  assert(allPixelsAre(87, 115, digit_color));
+  renderer.printString("88:8.8", Adafruit_NeoPixel::last->Color(255, 200, 100));
+  const uint32_t clipped_dot_color = Adafruit_NeoPixel::last->Color(255, 220, 110);
+  assert(allPixelsAre(56, 58, clipped_dot_color));
+  assert(allPixelsAre(86, 87, clipped_dot_color));
+
+  renderer.printString(" 25.7", frame_color);
+  assert(allPixelsAre(0, 28, 0));
+  assert(allPixelsAre(28, 40, frame_color));
+  assert(allPixelsAre(40, 44, 0));
+  assert(allPixelsAre(44, 52, frame_color));
+  assert(allPixelsAre(52, 56, 0));
+  assert(allPixelsAre(56, 58, 0));
+  assert(allPixelsAre(58, 62, frame_color));
+  assert(allPixelsAre(62, 66, 0));
+  assert(allPixelsAre(66, 70, frame_color));
+  assert(allPixelsAre(70, 74, frame_color));
+  assert(allPixelsAre(74, 78, frame_color));
+  assert(allPixelsAre(78, 82, 0));
+  assert(allPixelsAre(82, 86, frame_color));
+  assert(allPixelsAre(86, 87, frame_color));
+  assert(allPixelsAre(87, 103, 0));
+  assert(allPixelsAre(103, 115, frame_color));
+
+  assert(display.configure_counter(true, 2));
+  assert(display.get_counter() == 0);
+  assert(display.step_counter());
+  assert(display.get_counter() == 1);
+  assert(display.step_counter());
+  assert(!display.step_counter());
+  assert(display.get_counter() == 2);
+  assert(display.configure_counter(false, 2));
+  assert(display.get_counter() == 2);
+  assert(display.step_counter());
+  assert(display.step_counter());
+  assert(!display.step_counter());
+  assert(display.get_counter() == 0);
+  assert(!display.configure_counter(true, 0));
+  assert(!display.configure_counter(false, 10000));
+  assert(display.restore_counter(4, false, 0));
+  assert(display.step_counter());
+  assert(display.get_counter() == 3);
+  assert(!display.restore_counter(4, false, 5));
+  assert(!display.restore_counter(4, true, 0));
+
+  display.set_mode(MODE_COUNTER);
+  display.set_counter(0);
+  now_ms = 33;
+  display.update();
+  const auto zero_pixels = Adafruit_NeoPixel::last->pixels;
+  display.set_brightness(179);
+  assert(display.start_led_test());
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->brightness == 32);
+  assert(allPixelsAre(0, 56, 0x640000));
+  assert(allPixelsAre(56, 58, 0x6e0000));
+  assert(allPixelsAre(58, 86, 0x640000));
+  assert(allPixelsAre(86, 87, 0x6e0000));
+  assert(allPixelsAre(87, 115, 0x640000));
+  assert(display.get_mode() == MODE_COUNTER);
+  assert(display.get_brightness() == 179);
+  now_ms += 30000;
+  display.update();
+  assert(Adafruit_NeoPixel::last->pixels == zero_pixels);
+  assert(Adafruit_NeoPixel::last->brightness == 179);
+  display.set_power(false);
+  assert(!display.start_led_test());
+  display.set_power(true);
+  display.set_brightness(0);
+  assert(!display.start_led_test());
+  display.set_brightness(10);
+  assert(display.start_led_test());
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->brightness == 10);
+  display.stop_led_test();
+  display.set_brightness(179);
+  display.set_mode(MODE_OFF);
+  assert(!display.start_led_test());
+  display.set_mode(MODE_COUNTER);
+  display.set_counter(1);
+  now_ms += 33;
+  display.update();
+  assert(zero_pixels != Adafruit_NeoPixel::last->pixels);
+
+  TimerManager* timer = display.get_timer_manager();
+  assert(timer->start(TIMER_UP, 2));
+  assert(!display.start_led_test());
+  assert(timer->pause());
+  assert(!display.start_led_test());
+  assert(timer->resume());
+  display.set_mode(MODE_TIMER);
+  now_ms += 33;
+  display.update();
+  const auto timer_pixels = Adafruit_NeoPixel::last->pixels;
+  now_ms += 1000;
+  display.update();
+  assert(timer_pixels != Adafruit_NeoPixel::last->pixels);
+  now_ms += 1000;
+  display.update();
+  assert(display.get_mode() == MODE_TIMER);
+  assert(timer->get_state() == TIMER_FINISHED);
+  assert(!display.start_led_test());
+  assert(timer->get_seconds() == 2);
+  bool found_red = false;
+  for (uint32_t pixel : Adafruit_NeoPixel::last->pixels) {
+    if (pixel) {
+      assert(pixel == 0xff0000);
+      found_red = true;
+    }
+  }
+  assert(found_red);
+  now_ms += 500;
+  display.update();
+  for (uint32_t pixel : Adafruit_NeoPixel::last->pixels) assert(pixel == 0);
+  now_ms += 500;
+  display.update();
+  assert(display.get_mode() == MODE_TIMER);
+  now_ms += 5000;
+  display.update();
+  assert(display.get_mode() == MODE_TIMER);
+  assert(timer->get_state() == TIMER_FINISHED);
+  display.set_mode(MODE_TIME);
+  assert(timer->get_state() == TIMER_STOPPED);
+
+  assert(display.start_led_test());
+  assert(timer->start(TIMER_UP, 2));
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->brightness == 179);
+  timer->stop();
+
+  assert(timer->start(TIMER_DOWN, 1));
+  display.set_mode(MODE_TIMER);
+  now_ms += 1000;
+  display.set_mode(MODE_TIME);
+  display.update();
+  assert(display.get_mode() == MODE_TIME);
+  assert(timer->get_state() == TIMER_STOPPED);
+
+  assert(timer->start(TIMER_DOWN, 1));
+  display.set_mode(MODE_COUNTER);
+  now_ms += 1000;
+  display.update();
+  assert(display.get_mode() == MODE_TIMER);
+  assert(timer->get_state() == TIMER_FINISHED);
+  display.set_mode(MODE_COUNTER);
+  assert(timer->start(TIMER_UP, 1));
+  now_ms += 1000;
+  assert(!timer->pause());
+  display.update();
+  assert(display.get_mode() == MODE_TIMER);
+  assert(timer->get_state() == TIMER_FINISHED);
+  display.set_mode(MODE_COUNTER);
+  display.set_counter(0);
+  now_ms = UINT32_MAX - 1000;
+  assert(display.start_led_test());
+  now_ms += 33;
+  display.update();
+  assert(allPixelsAre(0, 56, 0x640000));
+  now_ms += 30000;
+  display.update();
+  assert(Adafruit_NeoPixel::last->pixels == zero_pixels);
+}

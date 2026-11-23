@@ -1,0 +1,235 @@
+# BLE facilitator display
+
+This independent ESP32-C3 firmware provides a clock, a manual game counter,
+and an automatic timer controlled using BLE UART text commands. It does not
+provide MQTT, Home Assistant, or sensor modes.
+
+The BLE transport uses NimBLE-Arduino and the Nordic UART Service UUIDs.
+For facilitator controls without typing commands, see the
+[desktop app guide](../desktop/README.md).
+
+> **Hardware verification:** Wi-Fi OTA switching was tested in both directions
+> on the ESP32-C3. With LEDs disconnected, BlueZ tests verified BLE UART
+> commands, notifications and reconnection, including clearing a partial command
+> on disconnect. Mode, color, brightness and up- and down-counter settings
+> survived reboot; the down-counter continued counting after reboot. Original
+> settings were restored and verified after another reboot. BLE timer tests
+> verified count-up and countdown, pause/resume, held completion and
+> acknowledgement. A countdown setting survived a reboot without resuming the
+> running timer, and `DOWN:0` was restored and verified after another reboot.
+> A USB reflash of the facilitator succeeded with LEDs disconnected; BLE
+> `PING` and `STATUS` matched the preflash settings, and Wi-Fi OTA was
+> advertised again. The USB upload did not erase NVS. This does not establish
+> recovery after an interrupted OTA transfer or from an invalid image.
+> A later facilitator update succeeded over Wi-Fi OTA with the LEDs connected;
+> Linux GUI controls and the diagnostic command were exercised against the
+> board. Physical LED output, Bluefruit compatibility, brightness persistence
+> after that update, interrupted OTA transfers and recovery remain to be
+> verified. Physical recovery is currently unavailable.
+
+## Configuration and build
+
+From the repository root, copy [the configuration template](config/ble_config.example.h)
+to `ble/config/ble_config.h`. This local file is ignored by Git. Configure the
+BLE device name and Wi-Fi credentials for OTA. If a local file already exists,
+edit it instead of overwriting it.
+
+- Display geometry is shared with the root MQTT firmware in
+  [`include/display_hardware.h`](../include/display_hardware.h). The physical
+  layout is `DD:D.D`: four seven-segment digits (28 segments), a two-dot
+  colon, and one decimal point between digits three and four. At four LEDs per
+  segment and one LED per dot, this requires 115 LEDs; the count is calculated
+  from the layout. Inline per-module pixel counts are supported; compile-time
+  validation requires the punctuation and digit positions used by both firmwares.
+- The default data pin is GPIO 27 for the Wemos board. The C3 PlatformIO
+  environments override it with GPIO 4. Do not define separate layout, LED
+  count, or data-pin overrides in `ble_config.h`.
+- Geometry validation checks the layout and buffer size, not actual modules,
+  LED count, chain direction, or wiring. See the
+  [hardware checklist](../docs/hw_checklist.md) before connecting LEDs.
+- `USE_NVS_PERSISTENCE` enables restoring display mode, counter value,
+  direction and target, color, brightness, and configured timer settings.
+  Settings are saved after two seconds without changes. A running timer is
+  **not** resumed after reboot.
+- The example's initial overall brightness is 179/255 (approximately 70%);
+  an existing local `DEFAULT_BRIGHTNESS` overrides this at build time, and
+  saved NVS brightness takes precedence at startup. Colon and decimal-point
+  color channels are scaled to 110% of digit channels, capped at 255 before
+  overall brightness is applied, so saturated channels cannot become brighter.
+- `USE_NTP_SYNC` enables NTP over Wi-Fi. With NTP disabled, send a Unix
+  timestamp over BLE after startup. The clock displays `----` until set.
+- The timer uses the display's configured brightness. At brightness zero or
+  with power off, its completion indication will not be visible.
+
+Use the workspace virtual environment:
+
+```sh
+.venv/bin/pio run -e c3_supermini_ble
+sh ble/tests/run-host-tests.sh
+```
+
+For an accessible test board, USB upload can be performed with:
+
+```sh
+.venv/bin/pio run -e c3_supermini_ble -t upload --upload-port /dev/ttyACM0
+.venv/bin/pio device monitor -b 115200
+```
+
+Adjust the serial port for the board. See the [hardware checklist](../docs/hw_checklist.md)
+before connecting LEDs and power.
+
+## BLE UART commands
+
+Connect using a BLE UART client such as Bluefruit Connect and send
+newline-terminated text. Commands are case-insensitive. Responses are
+`OK:<command>:<data>`, `ERROR:<command>:<reason>`, or a documented status
+line. Bluefruit app compatibility still needs hardware testing.
+
+For generic GATT clients, subscribe to notifications on the Nordic UART TX
+characteristic `6e400003-b5a3-f393-e0a9-e50e24dcca9e` and write commands to
+the RX characteristic `6e400002-b5a3-f393-e0a9-e50e24dcca9e`. RX supports
+both writes with and without response; TX is read/notify-only. Responses may
+arrive in multiple notifications and end with a newline.
+
+The Bluefruit NeoPixel and Controller tabs use their own packet protocols;
+this firmware does not implement those controls. Use the UART text interface.
+
+### Display and clock
+
+```text
+COLOR:FF0080
+BRIGHT:150
+MODE:TIME
+MODE:COUNTER
+MODE:TIMER
+MODE:OFF
+POWER:ON
+POWER:OFF
+SYNC_TIME:1700000000
+DIAG:START
+DIAG:STOP
+STATUS
+INFO
+MODES
+PING
+RESET
+```
+
+Color is six hexadecimal RGB digits; brightness is 0–255. `POWER:OFF`
+blanks the LEDs without stopping a running timer. `SYNC_TIME` takes seconds
+since the Unix epoch; it does not fetch the time from the phone automatically.
+`STATUS` includes display and timer state, configured counter direction and
+target, and the saved timer setting. `RESET` restores defaults and clears only
+the BLE settings namespace; it does not reboot the board.
+
+`DIAG:START` shows every digit segment, colon and decimal point as `88:8.8`
+in dim red for up to 30 seconds; `DIAG:STOP` ends it earlier. The test
+requires power on, a mode other than OFF, nonzero brightness, and a stopped
+timer. It does not change saved display settings. Other control commands end
+the test, which also expires if the client disconnects.
+
+### Manual counter
+
+```text
+COUNTER:UP:10
+COUNTER:DOWN:10
+COUNTER:NEXT
+COUNTER:+1
+COUNTER:-1
+COUNTER:42
+```
+
+`UP:10` starts at zero and advances to 10; `DOWN:10` starts at 10 and
+advances to zero. Each `NEXT` advances one step and reports an error at the
+endpoint. Relative changes and absolute values are also accepted, clamped to
+0–9999 for relative changes.
+
+### Timer
+
+```text
+TIMER:START:DOWN:300
+TIMER:START:UP:300
+TIMER:START:UP
+TIMER:SET:DOWN:300
+TIMER:START
+TIMER:PAUSE
+TIMER:RESUME
+TIMER:STOP
+TIMER:SET:DOWN:0
+TIMER:STATUS
+```
+
+The first example counts down from five minutes; the second counts up to
+five minutes. `START:UP` counts up without a chosen target, stopping at
+99:59. Timers display MM:SS and accept targets up to 5999 seconds. `SET`
+stores a direction and duration for a subsequent `START` without starting
+the timer; `SET` stops any running timer. `SET:DOWN:0` clears the saved
+countdown setting. Set a positive countdown duration before starting it.
+
+On completion, the final value flashes red until acknowledged. `TIMER:STOP`
+acknowledges and returns to the clock; a new timer or a switch to another
+mode also acknowledges it. A timer that completes while another mode is
+shown switches the display back to TIMER. If the LEDs are powered off, turn
+them back on to see the indication.
+
+## Wi-Fi OTA and firmware switching
+
+The facilitator and root PlatformIO/MQTT firmware both use ArduinoOTA over
+Wi-Fi. These OTA listeners currently have **no password**; use only a trusted
+network. The `OTA` BLE text command does not perform an update.
+
+Before attempting a round trip, ensure both firmware configurations contain
+the appropriate Wi-Fi settings, the board's actual partition layout supports
+both images, and USB recovery is available. The generated default partition
+tables for the two C3 builds match, but this does not prove the layout on an
+already-flashed device. Firmware that boots but cannot connect to Wi-Fi or
+serve OTA may require physical recovery; automatic rollback is not established.
+
+Provide the IP address of the **currently running** firmware:
+
+```sh
+# Root MQTT firmware -> facilitator firmware:
+.venv/bin/pio run -e c3_supermini_ble_ota -t upload --upload-port <current-ip>
+
+# Facilitator firmware -> root MQTT firmware:
+.venv/bin/pio run -e c3_supermini_ota -t upload --upload-port <current-ip>
+```
+
+The configured IP addresses in the OTA environments are examples. If the
+firmware reconnects with a different address, use its new address for the
+return upload. Repeat both directions as needed and test interrupted transfers
+and recovery before sealing the case. Also verify clock synchronization on the
+actual device.
+
+Check the actual generated `.bin` size against the device's OTA slot size
+before uploading; PlatformIO's reported program size can be smaller than the
+binary. The tested board has 1,310,720-byte OTA slots, and the facilitator
+image is close to that limit.
+
+The board connects back to the uploading computer on a TCP port. If the
+computer's firewall blocks PlatformIO's random callback port, build first and
+use a fixed, allowed callback port and the computer's reachable IP address:
+
+```sh
+.venv/bin/pio run -e c3_supermini_ble_ota
+.venv/bin/python "$HOME/.platformio/packages/framework-arduinoespressif32/tools/espota.py" \
+  -i <device-ip> -I <computer-ip> -P <allowed-tcp-port> \
+  -f .pio/build/c3_supermini_ble_ota/firmware.bin -t 60
+```
+
+Check the binary size before running the upload command. Limit any firewall
+rule to the device and chosen port.
+
+## Troubleshooting
+
+- Check the configured pin, layout, LED count, power and data-chain direction
+  against the [hardware checklist](../docs/hw_checklist.md).
+- For an empty clock, configure NTP or send `SYNC_TIME:<unix-seconds>`.
+- For missing OTA, check Wi-Fi credentials and the serial output. OTA is not
+  available until Wi-Fi connects.
+- For BLE commands, use UART text with a newline and try `PING`. No
+  configurable inactivity timeout or RSSI reporting is implemented. If a
+  GATT write fails, check that the client selected RX, not the notify-only TX
+  characteristic, and inspect its advertised flags.
+- NVS initialization and save/load failures are reported on the serial console.
+  Initialization failure halts rather than erasing the shared NVS partition.

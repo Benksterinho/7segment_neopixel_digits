@@ -28,7 +28,7 @@ void test_turn_off_keeps_brightness_and_color() {
   LightState state;
   TEST_ASSERT_EQUAL(LightCommandResult::Changed,
                     apply(state, R"({"state":"OFF"})"));
-  assertState(state, false, 50, 255, 0, 0);
+  assertState(state, false, 179, 255, 0, 0);
 }
 
 void test_partial_brightness_update() {
@@ -51,13 +51,13 @@ void test_color_update_and_clamp() {
   TEST_ASSERT_EQUAL(
       LightCommandResult::Changed,
       apply(state, R"({"state":"ON","color":{"r":-5,"g":300,"b":12}})"));
-  assertState(state, true, 50, 0, 255, 12);
+  assertState(state, true, 179, 0, 255, 12);
 }
 
 void test_partial_color_keeps_other_channels() {
   LightState state;
   apply(state, R"({"color":{"g":10}})");
-  assertState(state, true, 50, 255, 10, 0);
+  assertState(state, true, 179, 255, 10, 0);
 }
 
 void test_updates_without_on_command_keep_light_off() {
@@ -80,7 +80,7 @@ void test_updates_without_on_command_keep_light_off() {
 void test_same_state_is_unchanged() {
   LightState state;
   TEST_ASSERT_EQUAL(LightCommandResult::Unchanged,
-                    apply(state, R"({"state":"ON","brightness":50})"));
+                    apply(state, R"({"state":"ON","brightness":179})"));
 }
 
 void test_invalid_payloads_leave_state_untouched() {
@@ -97,7 +97,7 @@ void test_invalid_payloads_leave_state_untouched() {
     LightState state;
     TEST_ASSERT_EQUAL_MESSAGE(LightCommandResult::Invalid,
                               apply(state, payload), payload);
-    assertState(state, true, 50, 255, 0, 0);
+    assertState(state, true, 179, 255, 0, 0);
   }
   LightState state;
   TEST_ASSERT_EQUAL(LightCommandResult::Invalid,

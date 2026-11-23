@@ -3,6 +3,7 @@
 #include <LightState.h>
 #include <Modular7Segment.h>
 
+#include "display_hardware.h"
 #include "mqtt_config.h"
 #include "net_config.h"
 
@@ -18,27 +19,6 @@
 #include "sensors/mqtt_ambient_light_sensor.h"
 #include "sensors/mqtt_co2_sensor.h"
 #include "sensors/mqtt_temperature_sensor.h"
-
-// Hardware Configuration
-#ifndef LED_DATA_PIN
-#define LED_DATA_PIN 27
-#endif
-constexpr uint8_t DATA_PIN = LED_DATA_PIN;
-constexpr char LAYOUT[] = "DD:D.D.";
-constexpr uint8_t countDigitModules(const char* layout) {
-  return *layout == '\0'
-             ? 0
-             : (*layout == 'D' ? 1 : 0) + countDigitModules(layout + 1);
-}
-constexpr uint8_t DISPLAY_DIGIT_COUNT = countDigitModules(LAYOUT);
-static_assert(DISPLAY_DIGIT_COUNT > 0, "Layout must contain a digit");
-
-constexpr uint8_t PIXELS_PER_SEGMENT = 4;
-constexpr uint8_t PIXELS_PER_DOT = 1;
-constexpr uint8_t DOT_BRIGHTNESS_PERCENT = 100;
-constexpr uint16_t NUM_LEDS = Modular7Segment::requiredLeds(
-    LAYOUT, PIXELS_PER_SEGMENT, PIXELS_PER_DOT);
-static_assert(NUM_LEDS > 0, "Invalid display layout");
 
 constexpr char OTA_HOSTNAME[] = "neopixel-clock";
 constexpr uint32_t MODE_SWITCH_INTERVAL_MS = 30000;
@@ -59,9 +39,11 @@ void onTemperatureUpdate(float celsius);
 void onAmbientLightUpdate(float lux, uint8_t computedBrightness);
 
 // Hardware and State
-Adafruit_NeoPixel leds(NUM_LEDS, DATA_PIN, NEO_GRB + NEO_KHZ800);
-Modular7Segment display(leds, LAYOUT, PIXELS_PER_SEGMENT, PIXELS_PER_DOT,
-                        DOT_BRIGHTNESS_PERCENT);
+Adafruit_NeoPixel leds(DisplayHardware::LED_COUNT, DisplayHardware::DATA_PIN,
+                       NEO_GRB + NEO_KHZ800);
+Modular7Segment display(
+    leds, DisplayHardware::LAYOUT, DisplayHardware::PIXELS_PER_SEGMENT,
+    DisplayHardware::PIXELS_PER_DOT, DisplayHardware::DOT_BRIGHTNESS_PERCENT);
 LightState lightState;
 LightStore lightStore;
 
@@ -108,7 +90,7 @@ void render() {
   const uint8_t effectiveBrightness = resolveEffectiveBrightness();
   leds.setBrightness(effectiveBrightness);
 
-  char text[DISPLAY_DIGIT_COUNT + 2] = {};
+  char text[DisplayHardware::DIGIT_COUNT + 2] = {};
   uint32_t color = 0;
 
   const DisplayMode mode = modeController.mode();
@@ -218,7 +200,7 @@ void setup() {
       autoModeSwitch.getState(),
       static_cast<DisplayMode>(displayModeSelect.getIndex()), millis());
 
-  Serial.printf("NUM_LEDS: %u\n", NUM_LEDS);
+  Serial.printf("NUM_LEDS: %u\n", DisplayHardware::LED_COUNT);
   Serial.printf("Display valid: %s\n", display.isValid() ? "yes" : "no");
 
   render();

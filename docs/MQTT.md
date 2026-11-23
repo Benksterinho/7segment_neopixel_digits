@@ -44,7 +44,7 @@ constexpr char MQTT_PASSWORD[] = "your-mqtt-password";
 State payload:
 
 ```json
-{"state":"ON","brightness":50,"color_mode":"rgb","color":{"r":255,"g":0,"b":0}}
+{"state":"ON","brightness":179,"color_mode":"rgb","color":{"r":255,"g":0,"b":0}}
 ```
 
 Commands use the same shape; every field is optional:
@@ -62,6 +62,8 @@ mosquitto_pub ... -m '{"color":{"r":0,"g":255,"b":0}}'
   turn the light back on.
 - Brightness is clamped to 1–255, color channels to 0–255. Invalid commands are
   ignored, and the current state is republished so Home Assistant stays in sync.
+- With no saved setting, overall brightness starts at 179/255 (about 70%).
+  Ambient-light automation can change it when a sensor value is available.
 - On/off, brightness and color are stored in NVS (written ~2 s after the last
   change) and restored on boot.
 - The display and OTA keep working without a broker; reconnects are retried
@@ -79,9 +81,9 @@ mosquitto_pub ... -m '{"color":{"r":0,"g":255,"b":0}}'
 - Selecting `CO2` or `Temperature` before that sensor's first valid reading
   shows the time until one arrives.
 - Temperature uses the light's RGB color on the rightmost three digits of the
-  `DD.D.D.` layout: ` 25.7`, `  5.2`, or ` -5.2`. Only the decimal before the
-  last digit lights; the first digit and other dots stay off. The trailing
-  physical dot also stays off in Time and CO2 modes.
+  `DD:D.D` layout: ` 25.7`, `  5.2`, or ` -5.2`. Only the decimal before the
+  last digit lights; the first digit and colon stay off. The decimal also
+  stays off in Time and CO2 modes.
 - Celsius readings from -9.9 to 99.9 are rounded to the nearest tenth, with
   rounded negative zero shown as zero. Outside this range, the display shows
   ` ---` instead of clipping or using the leftmost digit.

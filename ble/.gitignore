@@ -1,0 +1,14 @@
+# BLE variant build artifacts and local config
+.venv/
+.pio/
+build/
+.DS_Store
+
+# Local configuration (copy from example, never commit real values)
+config/ble_config.h
+
+# IDE
+.vscode/
+*.swp
+*.swo
+*~

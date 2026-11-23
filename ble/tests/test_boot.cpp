@@ -1,0 +1,121 @@
+#include "ble_manager.h"
+#include "command_handler.h"
+#include "display_controller.h"
+#include "nvs_storage.h"
+#include <Arduino.h>
+#include <ArduinoOTA.h>
+#include <WiFi.h>
+#include <cassert>
+
+FakeSerial Serial;
+FakeArduinoOTA ArduinoOTA;
+FakeWiFi WiFi;
+Adafruit_NeoPixel* Adafruit_NeoPixel::last = nullptr;
+static uint32_t now_ms;
+uint32_t millis() { return now_ms; }
+void delay(uint32_t ms) { now_ms += ms; }
+void configTzTime(const char*, const char*) {}
+
+BLEManager::BLEManager() {}
+BLEManager::~BLEManager() {}
+bool BLEManager::begin() { return true; }
+void BLEManager::set_command_handler(CommandHandler*) {}
+void BLEManager::update() {}
+bool BLEManager::is_connected() const { return false; }
+int BLEManager::send_message(const char*) { return 1; }
+
+static bool has_saved;
+static bool fail_save;
+static unsigned save_calls;
+static SavedDisplayState saved;
+bool NVSStorage::init() { return true; }
+bool NVSStorage::save(const SavedDisplayState& state) {
+  ++save_calls;
+  if (fail_save) return false;
+  saved = state;
+  has_saved = true;
+  return true;
+}
+StorageLoadResult NVSStorage::load(SavedDisplayState& state) {
+  if (!has_saved) return StorageLoadResult::NOT_FOUND;
+  state = saved;
+  return StorageLoadResult::OK;
+}
+bool NVSStorage::clear_all() { has_saved = false; return true; }
+
+#include "../src/main_ble.cpp"
+
+int main() {
+  setup();
+  assert(g_display_controller->get_brightness() == 179);
+  assert(g_command_handler->process_command("COUNTER:DOWN:20"));
+  assert(g_command_handler->process_command("COUNTER:NEXT"));
+  assert(g_command_handler->process_command("TIMER:SET:UP:180"));
+  assert(g_command_handler->process_command("BRIGHT:128"));
+  assert(g_command_handler->process_command("COLOR:010203"));
+  loop();
+  assert(!has_saved);
+  now_ms += 1998;
+  loop();
+  assert(!has_saved);
+  now_ms += 1;
+  loop();
+  assert(has_saved);
+  assert(saved.counter == 19 && !saved.counter_up && saved.counter_target == 0);
+  assert(saved.timer_direction == TIMER_UP && saved.timer_seconds == 180);
+  assert(saved.r == 1 && saved.g == 2 && saved.b == 3 && saved.brightness == 128);
+
+  delete g_command_handler;
+  delete g_ble_manager;
+  delete g_display_controller;
+  g_state_dirty = false;
+  g_ota_initialized = false;
+  setup();
+  assert(g_display_controller->get_mode() == MODE_COUNTER);
+  assert(g_display_controller->get_brightness() == 128);
+  assert(g_display_controller->get_counter() == 19);
+  assert(!g_display_controller->counter_counts_up());
+  assert(g_display_controller->counter_target() == 0);
+  assert(g_command_handler->timer_direction() == TIMER_UP);
+  assert(g_command_handler->timer_seconds() == 180);
+  assert(g_display_controller->get_timer_manager()->get_state() == TIMER_STOPPED);
+  assert(g_command_handler->process_command("COUNTER:NEXT"));
+  assert(g_display_controller->get_counter() == 18);
+  assert(g_command_handler->process_command("TIMER:START"));
+  assert(g_display_controller->get_timer_manager()->get_state() == TIMER_RUNNING);
+  assert(g_display_controller->get_timer_manager()->get_seconds() == 0);
+
+  fail_save = true;
+  loop();
+  now_ms += 2000;
+  loop();
+  const unsigned calls_after_failure = save_calls;
+  assert(g_state_dirty);
+  fail_save = false;
+  now_ms += 2000;
+  loop();
+  assert(save_calls == calls_after_failure + 1);
+  assert(!g_state_dirty && saved.counter == 18);
+
+  assert(g_command_handler->process_command("TIMER:SET:DOWN:0"));
+  assert(g_display_controller->get_timer_manager()->get_state() == TIMER_STOPPED);
+  loop();
+  now_ms += 2000;
+  loop();
+  assert(saved.timer_direction == TIMER_DOWN && saved.timer_seconds == 0);
+
+  delete g_command_handler;
+  delete g_ble_manager;
+  delete g_display_controller;
+  g_state_dirty = false;
+  g_ota_initialized = false;
+  setup();
+  assert(g_command_handler->timer_direction() == TIMER_DOWN);
+  assert(g_command_handler->timer_seconds() == 0);
+  assert(g_display_controller->get_timer_manager()->get_state() == TIMER_STOPPED);
+  assert(!g_command_handler->process_command("TIMER:START"));
+
+  delete g_command_handler;
+  delete g_ble_manager;
+  delete g_display_controller;
+}

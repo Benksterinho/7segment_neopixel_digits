@@ -1,0 +1,103 @@
+# Facilitator desktop control
+
+This browser interface controls the BLE facilitator firmware from the same
+computer over Bluetooth. It does not use Wi-Fi for control or require typing
+device commands. The app serves its interface only on `127.0.0.1:8080`.
+
+## Setup and start
+
+Phase 1 runs from source on Linux or macOS with Python 3.10 or newer, a web
+browser, and a working Bluetooth adapter. From the repository root, create a
+local virtual environment if it does not already exist, then install and run:
+
+```sh
+python3 -m venv .venv  # omit if the workspace .venv already exists
+.venv/bin/python -m pip install -r desktop/requirements.txt
+.venv/bin/python desktop/app.py
+```
+
+Open <http://127.0.0.1:8080> if the browser does not open automatically.
+Leave the process running while using the interface; stop it with Ctrl+C.
+If the port is occupied, stop the other service before starting the app.
+
+On Linux, Bleak uses BlueZ and D-Bus; Bluetooth must be enabled and the
+current user must be allowed to use the adapter. On macOS, enable Bluetooth
+and grant Bluetooth access to the application or terminal running Python if
+prompted. Adapter availability and corporate security policies may restrict
+use; consult your administrator rather than bypassing those policies. Linux
+has connected to the ESP32-C3 using Bleak; macOS remains untested.
+
+## Use
+
+1. Select **Scan**, choose the intended display, and select **Connect**.
+   The interface reads its status without changing settings.
+2. Use the timer, counter, clock, color, brightness, and power controls.
+   Starting a timer replaces any current timer; a confirmation appears when
+   the last reported timer is running, paused, or finished. A zero-duration
+   count-up has no selected target. A finished timer flashes until
+   acknowledged with **Stop / acknowledge** or another mode is selected.
+3. **Sync clock** sets the display clock from the computer; **Show clock**
+   selects clock mode. The device shows `----` until its clock is set.
+   **Power off** blanks the LEDs but does not stop a running timer.
+4. Set the **Brightness (%)** slider from 0% to 100%, then select **Apply
+   brightness**. The device still uses values from 0 to 255: percentages
+   are rounded to the nearest device value, so 70% sends 179. Reported values
+   are rounded to the nearest whole percentage; connecting and refreshing do
+   not change the device setting. The separate 110% colon/decimal color
+   scaling is unchanged.
+5. **Test LEDs** briefly displays `88:8.8` in dim red, illuminating all digit
+   segments, the colon, and the decimal point. It ends automatically after
+   30 seconds or can be ended with **Stop LED test**. The test requires the
+   display to be on, brightness above zero, and the timer stopped; it does not
+   persist changes to display settings. Other control commands end the test.
+   Look for unlit pixels or incorrect positions; this is not an electrical
+   safety check or an individual pixel walk.
+6. Device-reported status refreshes periodically. If an error is shown, read
+   it before retrying. A response timeout or unexpected response disconnects
+   to prevent mixing old responses with new commands; the timed-out command
+   may already have taken effect. Scan and reconnect to inspect the state.
+
+Only one BLE client may be able to connect at a time; disconnect other BLE
+apps and other facilitator browser tabs before connecting. For physical use, follow the
+[hardware checklist](../docs/hw_checklist.md) and use a suitable LED power
+source, not USB power for the LED chain.
+
+On Linux, scan results may include compatible devices cached by BlueZ as
+**previously seen; availability unknown**. These entries are not proof that
+the device is currently in range. Select the intended display and connect
+to check availability; the app still uses Bleak for the connection.
+
+If scanning misses the display, check that it is powered and not connected to
+another client, bring the computer closer, and retry. Enclosures and nearby
+conductors can impair the antenna; avoid changing live wiring. The
+[Espressif antenna guidance](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32c3/pcb-layout-design.html#general-principles-of-pcb-layout-for-modules-positioning-a-module-on-a-base-board)
+discusses clearance and enclosure effects. Also see
+[Bleak troubleshooting](https://bleak.readthedocs.io/en/latest/troubleshooting.html)
+for host Bluetooth and macOS permission issues. A successful connection does
+not prove discovery will always be reliable.
+
+## Security and verification
+
+The local interface has no application login. Loopback binding does not protect
+it from other users or processes on the same computer; use a trusted machine.
+The firmware does not configure BLE authentication, so nearby BLE clients may
+be able to control the display. Do not rely on it for sensitive or
+safety-critical operation.
+
+Run the mock tests from the repository root:
+
+```sh
+PYTHONPATH=desktop .venv/bin/python -m unittest discover -s desktop/tests -v
+```
+
+The ESP32-C3 has been reached over Linux BLE and updated over Wi-Fi OTA.
+Linux GUI tests exercised power, color, 70% brightness, both counter
+directions, timer start/pause/resume/completion, clock sync, and diagnostic
+commands against the board; device-reported state was restored apart from
+brightness and clock. Physical LED output still requires user observation;
+mock and host tests do not establish physical LED behavior. Saved brightness
+after a subsequent reboot has not been verified. macOS hardware verification
+remains pending. A portable Windows package
+with its own Python runtime is a separate, deferred phase and is not included.
+Firmware updates, if separately approved, use Wi-Fi OTA only; this app does
+not perform firmware updates.

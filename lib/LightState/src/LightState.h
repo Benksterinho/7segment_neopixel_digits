@@ -5,7 +5,7 @@
 
 struct LightState {
   bool on = true;
-  uint8_t brightness = 50;
+  uint8_t brightness = 179;
   uint8_t red = 255;
   uint8_t green = 0;
   uint8_t blue = 0;

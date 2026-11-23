@@ -1,0 +1,16 @@
+#pragma once
+#define DEFAULT_COLOR_R 255
+#define DEFAULT_COLOR_G 0
+#define DEFAULT_COLOR_B 255
+#define DEFAULT_BRIGHTNESS 179
+#define DEFAULT_DISPLAY_MODE MODE_TIME
+#define BLE_DEVICE_NAME "test"
+#define TIMER_EXPIRY_MODE MODE_TIME
+#define USE_NVS_PERSISTENCE 1
+#define BLE_DEBUG 0
+#define SERIAL_BAUD 115200
+#define WIFI_SSID ""
+#define WIFI_PASSWORD ""
+#define TIMEZONE_STRING "UTC0"
+#define USE_NTP_SYNC 0
+#define NTP_SERVER "pool.ntp.org"

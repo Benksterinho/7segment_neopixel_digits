@@ -1,0 +1,113 @@
+#include "ble_manager.h"
+#include "command_handler.h"
+#include "display_controller.h"
+#include "nvs_storage.h"
+#include <Arduino.h>
+#include <cassert>
+#include <string>
+
+FakeSerial Serial;
+Adafruit_NeoPixel* Adafruit_NeoPixel::last = nullptr;
+static uint32_t now_ms;
+uint32_t millis() { return now_ms; }
+
+static std::string response;
+BLEManager::BLEManager() {}
+BLEManager::~BLEManager() {}
+int BLEManager::send_message(const char* message) {
+  response += message;
+  return static_cast<int>(response.size());
+}
+bool NVSStorage::clear_all() { return true; }
+
+int main() {
+  DisplayController display;
+  assert(display.begin());
+  BLEManager ble;
+  CommandHandler commands(&display, &ble);
+  assert(commands.process_command("counter:up:2"));
+  assert(display.get_counter() == 0);
+  assert(commands.process_command("COUNTER:NEXT"));
+  assert(commands.process_command("COUNTER:NEXT"));
+  assert(!commands.process_command("COUNTER:NEXT"));
+  assert(display.get_counter() == 2);
+  assert(commands.process_command("COUNTER:DOWN:2"));
+  assert(commands.process_command("COUNTER:NEXT"));
+  assert(display.get_counter() == 1);
+  assert(!commands.process_command("COUNTER:UP:10000"));
+  assert(!commands.process_command("BRIGHT:abc"));
+  assert(!commands.process_command("BRIGHT:256"));
+  assert(!commands.process_command("COLOR:FF00AAZ"));
+  assert(!commands.process_command("SYNC_TIME:123abc"));
+
+  response.clear();
+  assert(commands.process_command("DIAG:START"));
+  assert(response == "OK:DIAG:STARTED\n");
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->pixels[0] == 0x640000);
+  assert(commands.process_command("STATUS"));
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->pixels[0] == 0x640000);
+  assert(commands.process_command("BRIGHT:100"));
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->brightness == 100);
+  assert(!commands.process_command("DIAG:INVALID"));
+  assert(commands.process_command("DIAG:START"));
+  assert(commands.process_command("DIAG:STOP"));
+  assert(commands.process_command("POWER:OFF"));
+  assert(!commands.process_command("DIAG:START"));
+  assert(commands.process_command("POWER:ON"));
+
+  assert(commands.process_command("TIMER:START:UP:2"));
+  assert(!commands.process_command("DIAG:START"));
+  assert(display.get_mode() == MODE_TIMER);
+  assert(display.get_timer_manager()->get_direction() == TIMER_UP);
+  now_ms += 1000;
+  assert(display.get_timer_manager()->get_seconds() == 1);
+  assert(commands.process_command("TIMER:PAUSE"));
+  assert(!commands.process_command("TIMER:PAUSE"));
+  assert(commands.process_command("TIMER:RESUME"));
+  assert(commands.process_command("TIMER:START:DOWN:300"));
+  assert(display.get_timer_manager()->get_seconds() == 300);
+  assert(!commands.process_command("TIMER:START:DOWN:300X"));
+  assert(!commands.process_command("TIMER:START:UP:6000"));
+  assert(commands.process_command("TIMER:START:UP"));
+  assert(display.get_timer_manager()->get_direction() == TIMER_UP);
+  assert(commands.process_command("TIMER:SET:DOWN:15"));
+  assert(display.get_timer_manager()->get_state() == TIMER_STOPPED);
+  assert(commands.process_command("TIMER:START"));
+  assert(display.get_timer_manager()->get_seconds() == 15);
+  response.clear();
+  assert(commands.process_command("TIMER:SET:DOWN:0"));
+  assert(response == "OK:TIMER:TIMER:STOPPED:DOWN:00:00\n");
+  assert(display.get_timer_manager()->get_state() == TIMER_STOPPED);
+  assert(commands.timer_direction() == TIMER_DOWN && commands.timer_seconds() == 0);
+  assert(!commands.process_command("TIMER:START"));
+  assert(!commands.process_command("TIMER:START:DOWN:0"));
+  assert(!commands.process_command("TIMER:SET:0"));
+  assert(commands.timer_direction() == TIMER_DOWN && commands.timer_seconds() == 0);
+  assert(commands.restore_timer_settings(TIMER_UP, 40));
+  assert(commands.timer_direction() == TIMER_UP);
+  assert(commands.timer_seconds() == 40);
+  assert(!commands.restore_timer_settings(TIMER_UP, 6000));
+  assert(commands.process_command("TIMER:START"));
+  assert(display.get_timer_manager()->get_direction() == TIMER_UP);
+  assert(display.get_timer_manager()->get_seconds() == 0);
+  assert(commands.process_command("TIMER:START:DOWN:1"));
+  now_ms += 1000;
+  display.update();
+  assert(display.get_timer_manager()->get_state() == TIMER_FINISHED);
+  assert(commands.process_command("STATUS"));
+  assert(response.find("TIMER:FINISHED:DOWN:00:00") != std::string::npos);
+  assert(commands.process_command("TIMER:STOP"));
+  assert(display.get_mode() == MODE_TIME);
+  assert(display.get_timer_manager()->get_state() == TIMER_STOPPED);
+  assert(commands.process_command("RESET"));
+  assert(display.counter_counts_up());
+  assert(display.counter_target() == 9999);
+  assert(display.get_counter() == 0);
+  assert(!response.empty());
+}
