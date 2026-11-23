@@ -146,8 +146,15 @@ private:
     TimerManager* _timer;
     std::atomic<bool> _led_test_active;
     std::atomic<uint32_t> _led_test_started_ms;
+    char _last_text[7];
+    uint32_t _last_color;
+    uint32_t _last_show_ms;
+    uint8_t _last_brightness;
+    bool _last_frame_valid;
+    bool _last_frame_off;
 
     // Rendering helpers
+    void _render_text(const char* text, uint32_t color, uint8_t brightness);
     void _render_time();
     void _render_counter();
     void _render_timer();     // Phase 2

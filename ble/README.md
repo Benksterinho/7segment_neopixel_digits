@@ -26,6 +26,11 @@ For facilitator controls without typing commands, see the
 > board. Physical LED output, Bluefruit compatibility, brightness persistence
 > after that update, interrupted OTA transfers and recovery remain to be
 > verified. Physical recovery is currently unavailable.
+> Intermittent unexpected LED colors were subsequently reported with BLE
+> firmware, while the MQTT firmware had appeared stable. BLE now avoids
+> retransmitting unchanged frames more than once per second, except when the
+> output changes. This mitigation has not yet been uploaded or physically
+> tested; it does not establish the cause or guarantee clean output.
 
 ## Configuration and build
 
@@ -224,6 +229,11 @@ rule to the device and chosen port.
 
 - Check the configured pin, layout, LED count, power and data-chain direction
   against the [hardware checklist](../docs/hw_checklist.md).
+- For intermittent wrong colors, the ESP32-C3's non-DMA RMT LED output can
+  be affected by Wi-Fi or Bluetooth interrupt timing; see
+  [Espressif's RMT FAQ](https://github.com/espressif/esp-faq/blob/master/docs/en/software-framework/peripherals/rmt.rst).
+  This is a possible cause, not a diagnosis of a particular display. Check
+  signal and power as well; do not change live wiring.
 - For an empty clock, configure NTP or send `SYNC_TIME:<unix-seconds>`.
 - For missing OTA, check Wi-Fi credentials and the serial output. OTA is not
   available until Wi-Fi connects.

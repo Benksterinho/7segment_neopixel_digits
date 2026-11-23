@@ -7,6 +7,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include <cstdio>
+#include <cstring>
 
 DisplayController::DisplayController()
     : _strip(nullptr),
@@ -15,7 +16,9 @@ DisplayController::DisplayController()
       _brightness(DEFAULT_BRIGHTNESS), _mode(DEFAULT_DISPLAY_MODE),
       _counter(0), _counter_target(9999), _counter_up(true),
       _power_on(true), _current_time(0), _last_update_ms(0),
-      _timer(nullptr), _led_test_active(false), _led_test_started_ms(0) {
+      _timer(nullptr), _led_test_active(false), _led_test_started_ms(0),
+      _last_text{}, _last_color(0), _last_show_ms(0), _last_brightness(0),
+      _last_frame_valid(false), _last_frame_off(false) {
 }
 
 DisplayController::~DisplayController() {
@@ -80,9 +83,8 @@ void DisplayController::update() {
   }
 
   if (_led_test_active) {
-    _strip->setBrightness(_brightness < 32 ? _brightness : 32);
-    _segments->printString("88:8.8", _strip->Color(100, 0, 0));
-    _strip->show();
+    _render_text("88:8.8", _strip->Color(100, 0, 0),
+                 _brightness < 32 ? _brightness : 32);
     return;
   }
 
@@ -251,6 +253,24 @@ void DisplayController::get_status_string(char* buffer, size_t size) const {
     _power_on ? "on" : "off");
 }
 
+void DisplayController::_render_text(const char* text, uint32_t color,
+                                     uint8_t brightness) {
+  if (!_strip || !_segments) return;
+  const uint32_t now = millis();
+  if (_last_frame_valid && !_last_frame_off && _last_color == color &&
+      _last_brightness == brightness && strcmp(_last_text, text) == 0 &&
+      now - _last_show_ms < 1000) return;
+  _strip->setBrightness(brightness);
+  _segments->printString(text, color);
+  _strip->show();
+  snprintf(_last_text, sizeof(_last_text), "%s", text);
+  _last_color = color;
+  _last_brightness = brightness;
+  _last_show_ms = now;
+  _last_frame_valid = true;
+  _last_frame_off = false;
+}
+
 void DisplayController::_render_time() {
   if (!_strip || !_segments) return;
   const time_t now = time(nullptr);
@@ -260,40 +280,39 @@ void DisplayController::_render_time() {
   if (timeinfo.tm_year >= 120) {
     strftime(text, sizeof(text), (now % 2) ? "%H:%M" : "%H%M", &timeinfo);
   }
-  _strip->setBrightness(_brightness);
-  _segments->printString(text, _strip->Color(_color_r, _color_g, _color_b));
-  _strip->show();
+  _render_text(text, _strip->Color(_color_r, _color_g, _color_b), _brightness);
 }
 
 void DisplayController::_render_counter() {
   if (!_strip || !_segments) return;
   char text[6];
   snprintf(text, sizeof(text), "%04u", _counter);
-  _strip->setBrightness(_brightness);
-  _segments->printString(text, _strip->Color(_color_r, _color_g, _color_b));
-  _strip->show();
+  _render_text(text, _strip->Color(_color_r, _color_g, _color_b), _brightness);
 }
 
 void DisplayController::_render_off() {
   if (!_strip) return;
+  const uint32_t now = millis();
+  if (_last_frame_valid && _last_frame_off && now - _last_show_ms < 1000) return;
 
   for (uint16_t i = 0; i < DisplayHardware::LED_COUNT; i++) {
     _strip->setPixelColor(i, 0);
   }
   _strip->show();
+  _last_show_ms = now;
+  _last_frame_valid = true;
+  _last_frame_off = true;
 }
 
 void DisplayController::_render_timer() {
   if (!_strip || !_segments || !_timer) return;
   char text[6];
   _timer->get_time_string(text, sizeof(text));
-  _strip->setBrightness(_brightness);
   const bool finished = _timer->get_state() == TIMER_FINISHED;
   const uint32_t color = finished
       ? ((millis() / 500) % 2 == 0 ? _strip->Color(255, 0, 0) : 0)
       : _strip->Color(_color_r, _color_g, _color_b);
-  _segments->printString(text, color);
-  _strip->show();
+  _render_text(text, color, _brightness);
 }
 
 void DisplayController::_update_time_display() {

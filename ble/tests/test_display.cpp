@@ -130,6 +130,49 @@ int main() {
   now_ms = 33;
   display.update();
   const auto zero_pixels = Adafruit_NeoPixel::last->pixels;
+  const unsigned int initial_shows = Adafruit_NeoPixel::last->show_count;
+  for (int i = 0; i < 30; ++i) {
+    now_ms += 33;
+    display.update();
+  }
+  assert(Adafruit_NeoPixel::last->show_count == initial_shows);
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->show_count == initial_shows + 1);
+  display.set_color(20, 40, 60);
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->show_count == initial_shows + 2);
+  display.set_color(255, 0, 255);
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->pixels == zero_pixels);
+  const unsigned int before_brightness = Adafruit_NeoPixel::last->show_count;
+  display.set_brightness(100);
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->show_count == before_brightness + 1);
+  assert(Adafruit_NeoPixel::last->brightness == 100);
+  display.set_brightness(179);
+  now_ms += 33;
+  display.update();
+  display.set_power(false);
+  now_ms += 33;
+  display.update();
+  assert(allPixelsAre(0, DisplayHardware::LED_COUNT, 0));
+  const unsigned int off_shows = Adafruit_NeoPixel::last->show_count;
+  for (int i = 0; i < 30; ++i) {
+    now_ms += 33;
+    display.update();
+  }
+  assert(Adafruit_NeoPixel::last->show_count == off_shows);
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->show_count == off_shows + 1);
+  display.set_power(true);
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->pixels == zero_pixels);
   display.set_brightness(179);
   assert(display.start_led_test());
   now_ms += 33;

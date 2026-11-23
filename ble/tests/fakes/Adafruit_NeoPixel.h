@@ -9,7 +9,7 @@ class Adafruit_NeoPixel {
 public:
   Adafruit_NeoPixel(uint16_t count, int, int) : pixels(count, 0x010101) { last = this; }
   void begin() {}
-  void show() {}
+  void show() { ++show_count; }
   void clear() {
     for (uint32_t& pixel : pixels) pixel = 0;
   }
@@ -21,5 +21,6 @@ public:
   }
   std::vector<uint32_t> pixels;
   uint8_t brightness = 0;
+  unsigned int show_count = 0;
   static Adafruit_NeoPixel* last;
 };
