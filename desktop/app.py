@@ -10,93 +10,581 @@ from protocol import Status, brightness_command, brightness_percent, color_comma
 from protocol import parse_status, timer_start
 
 
+STATUS_POLL_INTERVAL = 2.0
+STATUS_STALE_AFTER = 4.0
+
+
 class Facilitator:
     def __init__(self) -> None:
         self.transport = BleTransport(self.disconnected)
         self.devices = []
         self.status: Status | None = None
+        self.status_received_at: float | None = None
+        self.timer_anchor_at: float | None = None
         self.busy = False
+        self.poll_finished: asyncio.Future[bool] | None = None
+        self.power_pending = False
         self.controls = []
         self.build()
         ui.context.client.on_delete(self.close)
-        ui.timer(2, self.poll, immediate=False)
+        ui.timer(STATUS_POLL_INTERVAL, self.poll, immediate=False)
+        ui.timer(0.25, self.update_preview, immediate=False)
 
     def build(self) -> None:
-        ui.label("Facilitator display").classes("text-h4")
-        ui.label("Bluetooth control · this computer only").classes("text-subtitle1")
-        self.connection = ui.label("Disconnected").classes("text-weight-medium")
-        self.message = ui.label("").classes("text-negative")
-        with ui.row().classes("items-end"):
-            self.scan_button = ui.button("Scan", on_click=self.scan)
-            self.device_select = ui.select(
-                {}, label="Display", on_change=self.update_controls
-            ).classes("min-w-64")
-            self.connect_button = ui.button("Connect", on_click=self.connect)
-            self.disconnect_button = ui.button("Disconnect", on_click=self.disconnect)
+        ui.add_head_html("""
+            <style>
+                :root {
+                    color-scheme: dark;
+                    --panel-bg: #101419;
+                    --surface: #171c22;
+                    --surface-raised: #20272f;
+                    --border: #2b333c;
+                    --text: #edf2f6;
+                    --muted: #88949f;
+                    --blue: #1676d2;
+                }
 
-        self.summary = ui.label("Connect to a display to see its status.")
-        with ui.row().classes("w-full items-start"):
-            with ui.card().classes("min-w-72"):
-                ui.label("Timer").classes("text-h6")
-                self.timer_status = ui.label("Not connected")
-                self.timer_direction = ui.select(
-                    {"DOWN": "Count down", "UP": "Count up"},
-                    label="Direction", value="DOWN",
-                )
-                with ui.row():
-                    self.minutes = ui.number(
-                        "Minutes", value=5, min=0, max=99, precision=0
-                    ).classes("w-24")
-                    self.seconds = ui.number(
-                        "Seconds", value=0, min=0, max=59, precision=0
-                    ).classes("w-24")
-                ui.label("Count up with 00:00 for no chosen target.").classes("text-caption")
-                with ui.row():
-                    self.add_button("Start", self.start_timer)
-                    self.add_button("Pause", lambda: self.command("TIMER:PAUSE"))
-                    self.add_button("Resume", lambda: self.command("TIMER:RESUME"))
-                    self.add_button("Stop / acknowledge", lambda: self.command("TIMER:STOP"))
-            with ui.card().classes("min-w-72"):
-                ui.label("Counter").classes("text-h6")
-                self.counter_status = ui.label("Not connected")
-                self.counter_direction = ui.select(
-                    {"UP": "Count up", "DOWN": "Count down"},
-                    label="Direction", value="UP",
-                )
-                self.endpoint = ui.number(
-                    "Endpoint", value=10, min=1, max=9999, precision=0
-                )
-                with ui.row():
-                    self.add_button("Set up counter", self.start_counter)
-                    self.add_button("Next", lambda: self.command("COUNTER:NEXT"))
-            with ui.card().classes("min-w-72"):
-                ui.label("Clock and display").classes("text-h6")
-                self.display_status = ui.label("Not connected")
-                with ui.row():
-                    self.add_button("Show clock", lambda: self.command("MODE:TIME"))
-                    self.add_button("Sync clock", self.sync_clock)
-                self.color = ui.color_input("Color", value="#FF00FF", preview=True)
-                self.add_button("Apply color", self.apply_color)
-                ui.label("Brightness (%)")
-                self.brightness = ui.slider(
-                    min=0, max=100, step=1, value=70
-                ).props("label label-always").classes("w-full")
-                self.add_button("Apply brightness", self.apply_brightness)
-                with ui.row():
-                    self.add_button("Test LEDs", lambda: self.command("DIAG:START"))
-                    self.add_button("Stop LED test", lambda: self.command("DIAG:STOP"))
-                ui.label("LED test shows dim red for 30 seconds.").classes("text-caption")
-                with ui.row():
-                    self.add_button("Power on", lambda: self.command("POWER:ON"))
-                    self.add_button("Power off", lambda: self.command("POWER:OFF"))
-                ui.label("Power off does not stop a timer.").classes("text-caption")
+                html, body, .q-page {
+                    min-height: 100%;
+                    margin: 0;
+                    background: var(--panel-bg);
+                    color: var(--text);
+                    font-family: Inter, "Segoe UI", sans-serif;
+                }
+                .nicegui-content { padding: 0; }
+                .app-shell {
+                    box-sizing: border-box;
+                    width: min(94vw, 100%, 1080px);
+                    max-width: 1080px;
+                    min-height: 100vh;
+                    margin: 0 auto;
+                    padding: 22px 24px 18px;
+                }
+                .app-header {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 20px;
+                    padding: 2px 2px 18px;
+                }
+                .brand { display: flex; flex-direction: column; gap: 3px; }
+                .app-title { font-size: 23px; line-height: 1.2; font-weight: 700; }
+                .app-subtitle, .card-description, .summary-line, .footer-note {
+                    color: var(--muted);
+                }
+                .app-subtitle { font-size: 13px; }
+                .connection-state { display: flex; align-items: center; gap: 9px; }
+                .connection-label { color: var(--muted); font-size: 13px; }
+                .status-dot {
+                    width: 9px;
+                    height: 9px;
+                    flex: 0 0 9px;
+                    border-radius: 50%;
+                    background: #697782;
+                }
+                .dot-connected { background: #36b36b; }
+                .dot-pending { background: #e4a33a; }
+                .dot-error { background: #e25d5d; }
+                .q-btn.power-button {
+                    width: 36px;
+                    height: 36px;
+                    min-width: 36px;
+                    min-height: 36px;
+                    border-radius: 50%;
+                    color: #4d5861;
+                }
+                .q-btn.power-button.power-on { color: #36b36b; }
+                .q-btn.power-button.power-off { color: #697782; }
+                .q-btn.power-button:hover { background: #29323b; }
+
+                .connection-panel {
+                    display: grid;
+                    grid-template-columns: 95px minmax(0, 1fr) 110px 110px;
+                    align-items: center;
+                    gap: 10px;
+                    width: 100%;
+                    box-sizing: border-box;
+                    padding: 12px;
+                    border: 1px solid var(--border);
+                    border-radius: 12px;
+                    background: var(--surface);
+                }
+                .connection-panel .q-field { min-width: 0; }
+                .connection-panel .q-btn,
+                .action-button {
+                    box-sizing: border-box;
+                    width: 100%;
+                    min-width: 80px;
+                    height: 42px;
+                    min-height: 42px;
+                    padding: 0 15px;
+                    border: 1px solid var(--border);
+                    border-radius: 8px;
+                    box-shadow: none !important;
+                    font-weight: 600;
+                    text-transform: none;
+                }
+                .action-button .q-btn__content,
+                .connection-button .q-btn__content {
+                    white-space: nowrap;
+                    flex-wrap: nowrap;
+                }
+                .q-btn.connection-button, .q-btn.action-button {
+                    background: var(--surface-raised) !important;
+                    color: var(--text) !important;
+                }
+                .q-btn.button-primary, .q-btn.connection-primary {
+                    border-color: var(--blue) !important;
+                    background: var(--blue) !important;
+                    color: #fff !important;
+                }
+                .q-btn.button-danger {
+                    border-color: #56383d !important;
+                    background: #302328 !important;
+                    color: #ff8a86 !important;
+                }
+                .q-btn:disabled, .q-btn.disabled {
+                    border-color: #252c33 !important;
+                    background: #1b2026 !important;
+                    color: #65717c !important;
+                    opacity: 1 !important;
+                }
+                .q-btn.power-button:disabled, .q-btn.power-button.disabled {
+                    background: transparent !important;
+                    color: #4d5861 !important;
+                }
+                .q-btn:focus-visible {
+                    outline: 2px solid #70baff;
+                    outline-offset: 2px;
+                }
+
+                .q-field.control-input .q-field__control {
+                    min-height: 40px;
+                    height: 40px;
+                    border-radius: 8px;
+                    background: #11161b;
+                }
+                .q-field.control-input .q-field__native,
+                .q-field.control-input .q-field__input,
+                .q-field.control-input .q-field__label,
+                .q-field.control-input .q-field__marginal {
+                    color: var(--text);
+                }
+                .q-field.control-input .q-field__label { color: var(--muted); }
+                .q-field--outlined .q-field__control:before {
+                    border-color: var(--border);
+                }
+                .q-field--outlined.q-field--focused .q-field__control:after {
+                    border: 2px solid #70baff;
+                }
+                .q-field--focused .q-field__control { box-shadow: none; }
+                .q-menu {
+                    background: var(--surface-raised) !important;
+                    color: var(--text) !important;
+                    border: 1px solid var(--border);
+                    border-radius: 8px;
+                }
+                .q-menu .q-item { color: var(--text) !important; }
+                .q-menu .q-item:hover,
+                .q-menu .q-item.q-manual-focusable--focused {
+                    background: #29323b !important;
+                }
+                .q-menu .q-item.q-item--active {
+                    color: #70baff !important;
+                    background: #203348 !important;
+                }
+                .form-row { display: flex; gap: 10px; width: 100%; }
+                .form-row > .q-field { flex: 1 1 0; min-width: 0; }
+                .form-row > .counter-direction { flex: 1.35 1 0; min-width: 120px; }
+                .form-row > .counter-endpoint { flex: .65 1 0; min-width: 80px; }
+                .action-row { display: flex; gap: 9px; width: 100%; }
+                .action-row > .q-btn { flex: 1 1 0; min-width: 0; }
+
+                .virtual-display {
+                    display: flex;
+                    min-height: 158px;
+                    flex-direction: column;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 8px;
+                    box-sizing: border-box;
+                    margin: 16px 0 18px;
+                    padding: 18px;
+                    border: 1px solid var(--border);
+                    border-radius: 12px;
+                    background: #07090b;
+                }
+                .display-value {
+                    color: var(--display-color, var(--text));
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                    font-size: clamp(44px, 6vw, 58px);
+                    font-weight: 600;
+                    letter-spacing: .12em;
+                    line-height: 1.1;
+                    font-variant-numeric: tabular-nums;
+                }
+                .display-mode {
+                    color: #77838e;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: .16em;
+                    text-align: center;
+                }
+                .summary-line { font-size: 12px; text-align: center; }
+                .control-tabs {
+                    width: 100%;
+                    color: var(--muted);
+                }
+                .control-tabs .q-tab { flex: 1 1 0; min-width: 0; }
+                .control-tabs .q-tab__label { white-space: nowrap; text-transform: none; }
+                .control-tabs .q-tab--active { color: #70baff; }
+                .control-tabs .q-tab__indicator { background: var(--blue); }
+                .control-tabs .q-tab:focus-visible {
+                    outline: 2px solid #70baff;
+                    outline-offset: -2px;
+                }
+                .control-surface {
+                    display: flex;
+                    width: 100%;
+                    flex-direction: column;
+                    align-items: stretch;
+                    gap: 13px;
+                    box-sizing: border-box;
+                    padding: 17px;
+                    border: 1px solid var(--border);
+                    border-radius: 12px;
+                    background: var(--surface);
+                    box-shadow: none;
+                }
+                .control-panels {
+                    width: 100%;
+                    background: transparent;
+                }
+                .control-card {
+                    display: flex;
+                    min-width: 0;
+                    width: min(100%, 820px);
+                    margin-inline: auto;
+                    flex-direction: column;
+                    align-items: stretch;
+                    gap: 13px;
+                    box-sizing: border-box;
+                    padding: 0;
+                }
+                .control-card.counter-content { max-width: 600px; }
+                .control-tabs .diagnostics-tab { color: var(--muted); }
+                .control-tabs .diagnostics-tab.q-tab--active { color: #70baff; }
+                .card-heading { font-size: 17px; font-weight: 650; }
+                .card-description { margin-top: -9px; font-size: 12px; }
+                .card-status { color: #aab5bf; font-size: 12px; }
+                .card-note { color: var(--muted); font-size: 11px; line-height: 1.4; }
+                .color-row { display: flex; align-items: center; gap: 10px; }
+                .color-hex {
+                    flex: 1;
+                    color: #aab5bf;
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                    font-size: 12px;
+                }
+                .color-input { width: 38px; height: 38px; flex: 0 0 38px; }
+                .color-input .q-field__control {
+                    min-height: 38px !important;
+                    height: 38px !important;
+                    padding: 0;
+                    border: 0;
+                    background: transparent;
+                }
+                .color-input .q-field__native { display: none; }
+                .color-input .q-field__append { padding: 0; }
+                .color-input .q-btn {
+                    width: 38px;
+                    height: 38px;
+                    border: 1px solid var(--border);
+                    border-radius: 8px;
+                }
+                .brightness-label { color: #aab5bf; font-size: 12px; }
+                .brightness-slider { width: 100%; }
+                .brightness-slider .q-slider__track-container { height: 5px; }
+                .footer-area {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    flex-wrap: wrap;
+                    gap: 8px;
+                    margin-top: 14px;
+                }
+                .error-message { min-height: 0; color: #ff8985; font-size: 12px; }
+                .footer-note, .developer-switch { font-size: 11px; color: var(--muted); }
+
+                @media (max-width: 719px) {
+                    .app-shell { padding: 16px 14px; }
+                    .connection-panel { grid-template-columns: 95px minmax(0, 1fr); }
+                    .connection-select { grid-column: 2; grid-row: 1; }
+                    .connection-connect { grid-column: 1; grid-row: 2; }
+                    .connection-disconnect { grid-column: 2; grid-row: 2; }
+                }
+                @media (max-width: 420px) {
+                    .app-header { align-items: flex-start; }
+                    .connection-state { gap: 6px; }
+                    .connection-label { max-width: 145px; text-align: right; }
+                    .control-tabs .q-tab { min-width: max-content; padding: 0 4px; }
+                    .control-surface { padding: 15px; }
+                }
+                @media (max-width: 360px) {
+                    .action-row { flex-direction: column; }
+                    .action-row > .q-btn { flex: 0 0 auto; }
+                }
+            </style>
+        """)
+
+        with ui.element("main").classes("app-shell"):
+            with ui.row().classes("app-header"):
+                with ui.column().classes("brand"):
+                    ui.label("Facilitator Display").classes("app-title")
+                    ui.label("BLE control panel").classes("app-subtitle")
+                with ui.row().classes("connection-state"):
+                    self.connection_dot = ui.element("span").classes(
+                        "status-dot dot-disconnected"
+                    )
+                    self.connection = ui.label("Disconnected").classes(
+                        "connection-label"
+                    )
+                    self.power_button = ui.button(
+                        icon="power_settings_new", color=None, on_click=self.toggle_power
+                    ).props('flat round aria-label="Display power unavailable"').classes(
+                        "power-button"
+                    )
+                    with self.power_button:
+                        self.power_tooltip = ui.tooltip("Display power unavailable")
+            self.message = ui.label("").classes("error-message")
+
+            with ui.row().classes("connection-panel"):
+                self.scan_button = ui.button(
+                    "Scan", on_click=self.scan
+                ).classes("connection-button")
+                self.device_select = ui.select(
+                    {}, label="Select display…", on_change=self.update_controls
+                ).props("outlined dense").classes("control-input connection-select")
+                self.connect_button = ui.button(
+                    "Connect", on_click=self.connect
+                ).classes("connection-button connection-primary connection-connect")
+                self.disconnect_button = ui.button(
+                    "Disconnect", on_click=self.disconnect
+                ).classes("connection-button connection-disconnect")
+
+            with ui.column().classes("virtual-display"):
+                self.preview_value = ui.label("----").classes("display-value")
+                self.preview_label = ui.label("NO DEVICE STATUS").classes("display-mode")
+                self.summary = ui.label(
+                    "Connect to a display to see its status."
+                ).classes("summary-line")
+
+            with ui.tabs().classes("control-tabs") as tabs:
+                self.timer_tab = ui.tab("Timer")
+                counter_tab = ui.tab("Counter")
+                display_tab = ui.tab("Display")
+                self.diagnostics_tab = ui.tab("Diagnostics").classes("diagnostics-tab")
+                self.diagnostics_tab.set_visibility(False)
+
+            with ui.card().classes("control-surface"):
+                with ui.tab_panels(
+                    tabs, value=self.timer_tab, animated=False, keep_alive=True
+                ).classes("control-panels") as self.panels:
+                    with ui.tab_panel(self.timer_tab).classes("control-card"):
+                        ui.label("Timer").classes("card-heading")
+                        ui.label("Countdown / count-up").classes("card-description")
+                        self.timer_status = ui.label("Not connected").classes("card-status")
+                        self.timer_direction = ui.select(
+                            {"DOWN": "Count down", "UP": "Count up"},
+                            label="Direction", value="DOWN",
+                        ).props("outlined dense").classes("control-input")
+                        with ui.row().classes("form-row"):
+                            self.minutes = ui.number(
+                                "Minutes", value=5, min=0, max=99, precision=0
+                            ).props("outlined dense").classes("control-input")
+                            self.seconds = ui.number(
+                                "Seconds", value=0, min=0, max=59, precision=0
+                            ).props("outlined dense").classes("control-input")
+                        ui.label("Count up with 00:00 for no chosen target.").classes("card-note")
+                        with ui.row().classes("action-row"):
+                            self.add_button("Start", self.start_timer, "primary")
+                            self.add_button("Pause", lambda: self.command("TIMER:PAUSE"))
+                        with ui.row().classes("action-row"):
+                            self.add_button("Resume", lambda: self.command("TIMER:RESUME"))
+                            self.add_button(
+                                "Stop / acknowledge",
+                                lambda: self.command("TIMER:STOP"),
+                                "danger",
+                            )
+
+                    with ui.tab_panel(counter_tab).classes("control-card counter-content"):
+                        ui.label("Counter").classes("card-heading")
+                        ui.label("Manual session counter").classes("card-description")
+                        self.counter_status = ui.label("Not connected").classes("card-status")
+                        with ui.row().classes("form-row"):
+                            self.counter_direction = ui.select(
+                                {"UP": "Count up", "DOWN": "Count down"},
+                                label="Direction", value="UP",
+                            ).props("outlined dense").classes("control-input counter-direction")
+                            self.endpoint = ui.number(
+                                "Endpoint", value=10, min=1, max=9999, precision=0
+                            ).props("outlined dense").classes("control-input counter-endpoint")
+                        with ui.row().classes("action-row"):
+                            self.add_button("Set counter", self.start_counter, "primary")
+                            self.add_button("Next", lambda: self.command("COUNTER:NEXT"))
+
+                    with ui.tab_panel(display_tab).classes("control-card"):
+                        ui.label("Display").classes("card-heading")
+                        ui.label("Clock, LEDs and brightness").classes("card-description")
+                        self.display_status = ui.label("Not connected").classes("card-status")
+                        with ui.row().classes("color-row"):
+                            self.color = ui.color_input(
+                                None, value="#FF00FF", on_change=self.update_color_hex,
+                                preview=True,
+                            ).props('aria-label="Display color"').classes("color-input")
+                            self.color_hex = ui.label("#FF00FF").classes("color-hex")
+                            self.add_button("Apply color", self.apply_color, "primary")
+                        self.brightness_label = ui.label(
+                            "Brightness · 70%"
+                        ).classes("brightness-label")
+                        self.brightness = ui.slider(
+                            min=0, max=100, step=1, value=70,
+                            on_change=self.update_brightness_label,
+                        ).classes("brightness-slider")
+                        self.add_button("Apply brightness", self.apply_brightness)
+                        with ui.row().classes("action-row"):
+                            self.add_button("Show clock", lambda: self.command("MODE:TIME"))
+                            self.add_button("Sync clock", self.sync_clock)
+
+                    with ui.tab_panel(self.diagnostics_tab).classes("control-card"):
+                        ui.label("Diagnostics").classes("card-heading")
+                        ui.label("Hardware testing").classes("card-description")
+                        with ui.row().classes("action-row"):
+                            self.add_button("Test LEDs", lambda: self.command("DIAG:START"))
+                            self.add_button(
+                                "Stop LED test", lambda: self.command("DIAG:STOP"), "danger"
+                            )
+                        ui.label("LED test shows dim red for 30 seconds.").classes("card-note")
+
+            with ui.row().classes("footer-area"):
+                ui.label("Local control · 127.0.0.1").classes("footer-note")
+                self.developer_mode = ui.switch(
+                    "Developer mode", value=False, on_change=self.update_developer_mode
+                ).classes("developer-switch")
         self.update_controls()
 
-    def add_button(self, label: str, action) -> None:
-        self.controls.append(ui.button(label, on_click=action))
+    def add_button(self, label: str, action, variant: str = "secondary") -> None:
+        self.controls.append(
+            ui.button(label, on_click=action).classes(
+                f"action-button button-{variant}"
+            )
+        )
+
+    def set_connection(self, text: str, state: str) -> None:
+        self.connection.set_text(text)
+        self.connection_dot.classes(replace=f"status-dot dot-{state}")
+
+    def update_color_hex(self) -> None:
+        self.color_hex.set_text((self.color.value or "").upper())
+
+    def update_brightness_label(self) -> None:
+        self.brightness_label.set_text(f"Brightness · {int(self.brightness.value)}%")
+
+    def update_developer_mode(self) -> None:
+        enabled = bool(self.developer_mode.value)
+        if not enabled and self.panels.value in (self.diagnostics_tab, "Diagnostics"):
+            self.panels.set_value(self.timer_tab)
+        self.diagnostics_tab.set_visibility(enabled)
+
+    async def toggle_power(self) -> None:
+        poll_finished = self.poll_finished
+        if (
+            self.power_pending
+            or (self.busy and poll_finished is None)
+            or not self.transport.connected
+            or self.status is None
+        ):
+            return
+        self.power_pending = True
+        self.update_controls()
+        try:
+            if poll_finished is not None and not await asyncio.shield(poll_finished):
+                if self.status is not None:
+                    self.message.set_text("Could not update power: status poll was interrupted.")
+                return
+            if not self.transport.connected or self.status is None:
+                return
+            if self.busy:
+                self.message.set_text("Could not update power: device is busy.")
+                return
+            await self.command("POWER:OFF" if self.status.power else "POWER:ON")
+        finally:
+            self.power_pending = False
+            self.update_controls()
+
+    @staticmethod
+    def timer_seconds(status: Status, elapsed: int) -> int:
+        minutes, seconds = map(int, status.timer_time.split(":"))
+        reported = minutes * 60 + seconds
+        if status.timer_direction == "DOWN":
+            return max(0, reported - elapsed)
+        limit = (
+            status.timer_setting_seconds
+            if status.timer_setting_direction == "UP"
+            and status.timer_setting_seconds > 0 else 5999
+        )
+        return min(max(reported, limit), reported + elapsed)
+
+    def update_preview(self) -> None:
+        status = self.status
+        if status is None:
+            self.preview_value.set_text("----")
+            self.preview_value.style("color: #88949f")
+            self.preview_label.set_text("NO DEVICE STATUS")
+            return
+
+        self.preview_value.style(f"color: #{status.color}")
+        if status.mode == "TIMER":
+            value = status.timer_time
+            label = f"TIMER · {status.timer_state}"
+            if (
+                status.timer_state == "RUNNING"
+                and self.transport.connected
+                and self.status_received_at is not None
+                and self.timer_anchor_at is not None
+            ):
+                now = time.monotonic()
+                age = max(0.0, now - self.status_received_at)
+                through = min(now, self.status_received_at + STATUS_STALE_AFTER)
+                elapsed = int(max(0.0, through - self.timer_anchor_at))
+                displayed = self.timer_seconds(status, elapsed)
+                value = f"{displayed // 60:02d}:{displayed % 60:02d}"
+                if age >= STATUS_STALE_AFTER:
+                    label += " · STATUS STALE"
+        elif status.mode == "COUNTER":
+            value = str(status.counter)
+            label = f"COUNTER · {status.counter_direction}"
+        elif status.mode == "TIME":
+            value = "----"
+            label = "CLOCK · VALUE UNAVAILABLE" if status.power else "CLOCK · POWER OFF"
+        else:
+            value = "----"
+            label = "DISPLAY · OFF"
+        self.preview_value.set_text(value)
+        self.preview_label.set_text(label)
 
     def update_controls(self) -> None:
         connected = self.transport.connected
+        power_known = connected and self.status is not None
+        if connected and self.status is not None:
+            state = "on" if self.status.power else "off"
+            power_label = "Turn display off" if self.status.power else "Turn display on"
+        else:
+            state = "unknown"
+            power_label = "Display power unavailable"
+        self.power_button.classes(replace=f"power-button power-{state}")
+        self.power_button.props(f'aria-label="{power_label}"')
+        self.power_tooltip.set_text(power_label)
+        self.power_button.set_enabled(power_known and not self.busy and not self.power_pending)
         for control in self.controls:
             control.set_enabled(connected and not self.busy and self.status is not None)
         for control in (
@@ -116,14 +604,17 @@ class Facilitator:
 
     def clear_status(self) -> None:
         self.status = None
+        self.status_received_at = None
+        self.timer_anchor_at = None
         self.summary.set_text("Connect to a display to see its status.")
         self.timer_status.set_text("Not connected")
         self.counter_status.set_text("Not connected")
         self.display_status.set_text("Not connected")
+        self.update_preview()
 
     def disconnected(self, message: str) -> None:
         self.clear_status()
-        self.connection.set_text("Disconnected")
+        self.set_connection("Disconnected", "disconnected")
         self.message.set_text(message)
         self.update_controls()
 
@@ -132,7 +623,7 @@ class Facilitator:
             return
         self.busy = True
         self.message.set_text("")
-        self.connection.set_text("Scanning…")
+        self.set_connection("Scanning…", "pending")
         self.devices = []
         self.device_select.set_options({}, value=None)
         self.update_controls()
@@ -142,9 +633,12 @@ class Facilitator:
                 {str(index): device.label for index, device in enumerate(self.devices)},
                 value=None,
             )
-            self.connection.set_text("Choose a display" if self.devices else "No displays found")
+            self.set_connection(
+                "Choose a display" if self.devices else "No displays found",
+                "disconnected",
+            )
         except Exception as error:
-            self.connection.set_text("Scan failed")
+            self.set_connection("Scan failed", "error")
             self.set_error(error)
         finally:
             self.busy = False
@@ -155,7 +649,7 @@ class Facilitator:
             return
         self.busy = True
         self.message.set_text("")
-        self.connection.set_text("Connecting…")
+        self.set_connection("Connecting…", "pending")
         self.update_controls()
         try:
             device = self.devices[int(self.device_select.value)]
@@ -164,11 +658,13 @@ class Facilitator:
             await self.refresh()
             self.color.set_value(f"#{self.status.color}")
             self.brightness.set_value(brightness_percent(self.status.brightness))
-            self.connection.set_text(f"Connected: {device.label}")
+            self.update_color_hex()
+            self.update_brightness_label()
+            self.set_connection(f"Connected: {device.label}", "connected")
         except Exception as error:
             await self.transport.disconnect()
             self.clear_status()
-            self.connection.set_text("Connection failed")
+            self.set_connection("Connection failed", "error")
             self.set_error(error)
         finally:
             self.busy = False
@@ -182,7 +678,7 @@ class Facilitator:
         try:
             await self.transport.disconnect()
             self.clear_status()
-            self.connection.set_text("Disconnected")
+            self.set_connection("Disconnected", "disconnected")
             self.message.set_text("")
         except Exception as error:
             self.set_error(error)
@@ -194,8 +690,29 @@ class Facilitator:
         await self.transport.disconnect()
 
     async def refresh(self) -> None:
-        self.status = parse_status(await self.transport.request("STATUS"))
-        status = self.status
+        status = parse_status(await self.transport.request("STATUS"))
+        now = time.monotonic()
+        previous = self.status
+        anchor = self.timer_anchor_at
+        received = self.status_received_at
+        self.timer_anchor_at = now
+        if (
+            previous is not None
+            and anchor is not None
+            and received is not None
+            and 0 <= now - received < STATUS_STALE_AFTER
+            and previous.mode == status.mode == "TIMER"
+            and previous.timer_state == status.timer_state == "RUNNING"
+            and previous.timer_direction == status.timer_direction
+            and previous.timer_setting_direction == status.timer_setting_direction
+            and previous.timer_setting_seconds == status.timer_setting_seconds
+        ):
+            elapsed = int(max(0.0, now - anchor))
+            if self.timer_seconds(previous, elapsed) == self.timer_seconds(status, 0):
+                self.timer_anchor_at = anchor + elapsed
+        self.status = status
+        self.status_received_at = now
+        self.update_preview()
         self.summary.set_text(
             f"Mode: {status.mode} · Power: {'on' if status.power else 'off'}"
         )
@@ -211,19 +728,26 @@ class Facilitator:
         )
 
     async def poll(self) -> None:
-        if not self.transport.connected or self.busy:
+        if not self.transport.connected or self.busy or self.power_pending:
             return
         self.busy = True
+        poll_finished = asyncio.get_running_loop().create_future()
+        self.poll_finished = poll_finished
+        succeeded = False
         try:
             await self.refresh()
+            succeeded = True
         except Exception as error:
             self.status = None
+            self.update_preview()
             if not self.transport.connected:
                 self.clear_status()
-                self.connection.set_text("Disconnected")
+                self.set_connection("Disconnected", "disconnected")
             self.set_error(error)
         finally:
             self.busy = False
+            self.poll_finished = None
+            poll_finished.set_result(succeeded)
             self.update_controls()
 
     async def command(self, command: str) -> None:
@@ -240,6 +764,7 @@ class Facilitator:
         except Exception as error:
             if sent:
                 self.status = None
+                self.update_preview()
                 self.message.set_text(
                     f"Command accepted, but status refresh failed: {error}"
                 )
@@ -247,7 +772,7 @@ class Facilitator:
                 self.set_error(error)
             if not self.transport.connected:
                 self.clear_status()
-                self.connection.set_text("Disconnected")
+                self.set_connection("Disconnected", "disconnected")
             elif isinstance(error, DeviceError):
                 await self.refresh_after_error()
         finally:
@@ -259,6 +784,7 @@ class Facilitator:
             await self.refresh()
         except Exception as error:
             self.status = None
+            self.update_preview()
             self.message.set_text(f"Could not refresh device status: {error}")
 
     @staticmethod
@@ -317,7 +843,7 @@ class Facilitator:
         await self.command(command)
 
 
-@ui.page("/")
+@ui.page("/", dark=True)
 def index() -> None:
     Facilitator()
 

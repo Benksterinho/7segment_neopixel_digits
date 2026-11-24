@@ -25,13 +25,15 @@ current user must be allowed to use the adapter. On macOS, enable Bluetooth
 and grant Bluetooth access to the application or terminal running Python if
 prompted. Adapter availability and corporate security policies may restrict
 use; consult your administrator rather than bypassing those policies. Linux
-has connected to the ESP32-C3 using Bleak; macOS remains untested.
+and macOS have connected to the ESP32-C3 using Bleak.
 
 ## Use
 
 1. Select **Scan**, choose the intended display, and select **Connect**.
    The interface reads its status without changing settings.
-2. Use the timer, counter, clock, color, brightness, and power controls.
+2. Use the **Timer**, **Counter**, and **Display** tabs to access controls.
+   Switching tabs does not change the device mode. The header power icon controls
+   the display using its last reported power state.
    Starting a timer replaces any current timer; a confirmation appears when
    the last reported timer is running, paused, or finished. A zero-duration
    count-up has no selected target. A finished timer flashes until
@@ -45,7 +47,9 @@ has connected to the ESP32-C3 using Bleak; macOS remains untested.
    are rounded to the nearest whole percentage; connecting and refreshing do
    not change the device setting. The separate 110% colon/decimal color
    scaling is unchanged.
-5. **Test LEDs** briefly displays `88:8.8` in dim red, illuminating all digit
+5. Enable **Developer mode** in the footer to access the **Diagnostics** tab.
+   Enabling or disabling it only changes visibility; it does not stop a test.
+   **Test LEDs** briefly displays `88:8.8` in dim red, illuminating all digit
    segments, the colon, and the decimal point. It ends automatically after
    30 seconds or can be ended with **Stop LED test**. The test requires the
    display to be on, brightness above zero, and the timer stopped; it does not
@@ -90,14 +94,16 @@ Run the mock tests from the repository root:
 PYTHONPATH=desktop .venv/bin/python -m unittest discover -s desktop/tests -v
 ```
 
-The ESP32-C3 has been reached over Linux BLE and updated over Wi-Fi OTA.
-Linux GUI tests exercised power, color, 70% brightness, both counter
-directions, timer start/pause/resume/completion, clock sync, and diagnostic
-commands against the board; device-reported state was restored apart from
-brightness and clock. Physical LED output still requires user observation;
-mock and host tests do not establish physical LED behavior. Saved brightness
-after a subsequent reboot has not been verified. macOS hardware verification
-remains pending. A portable Windows package
-with its own Python runtime is a separate, deferred phase and is not included.
+The ESP32-C3 has been reached over Linux and macOS BLE and updated over Wi-Fi
+OTA. macOS testing confirmed scanning, BLE connection, all facilitator app
+functions, and a successful visual LED check. Linux GUI tests exercised power,
+color, 70% brightness,
+both counter directions, timer start/pause/resume/completion, clock sync, and
+diagnostic commands against the board; device-reported state was restored
+apart from brightness and clock. Physical LED output still requires user
+observation; mock and host tests do not establish physical LED behavior. Saved
+brightness after a subsequent reboot has not been verified. A portable Windows
+package with its own Python runtime is a separate, deferred phase and is not
+included.
 Firmware updates, if separately approved, use Wi-Fi OTA only; this app does
 not perform firmware updates.
