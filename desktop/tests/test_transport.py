@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from bleak.backends.device import BLEDevice
 
-from ble_transport import BleTransport, ConnectionLost, Device, RX_UUID
+from ble_transport import BleTransport, ConnectionLost, Device, DeviceError, RX_UUID
 
 
 class FakeClient:
@@ -87,6 +87,89 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.transport._write_lock.release()
         self.assertEqual(self.client.commands, [])
         self.assertTrue(self.transport.connected)
+
+    async def test_another_tab_cannot_connect_to_same_display(self):
+        other = BleTransport(lambda _message: None)
+        device = Device("test", BLEDevice("TEST", "test", {}))
+        with self.assertRaisesRegex(DeviceError, "another.*tab"):
+            await other.connect(device)
+        self.assertTrue(self.transport.connected)
+
+        await self.transport.disconnect()
+        await other.connect(device)
+        self.assertTrue(other.connected)
+        await other.disconnect()
+
+    async def test_failed_connection_releases_display_for_another_tab(self):
+        await self.transport.disconnect()
+        device = Device("test", BLEDevice("test", "test", {}))
+        with patch.object(FakeClient, "start_notify", side_effect=RuntimeError("failed")):
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                await self.transport.connect(device)
+        other = BleTransport(lambda _message: None)
+        await other.connect(device)
+        self.assertTrue(other.connected)
+        await other.disconnect()
+
+    async def test_remote_disconnect_releases_display_for_another_tab(self):
+        self.client.is_connected = False
+        self.client.disconnected_callback(self.client)
+        other = BleTransport(lambda _message: None)
+        await other.connect(Device("test", BLEDevice("test", "test", {})))
+        self.assertTrue(other.connected)
+        await other.disconnect()
+
+    async def test_connection_in_progress_is_reserved_and_cancel_releases_it(self):
+        await self.transport.disconnect()
+        started = asyncio.Event()
+        device = Device("test", BLEDevice("test", "test", {}))
+        other = BleTransport(lambda _message: None)
+
+        async def delayed_connect(_client):
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(FakeClient, "connect", delayed_connect):
+            task = asyncio.create_task(self.transport.connect(device))
+            await started.wait()
+            with self.assertRaisesRegex(DeviceError, "another.*tab"):
+                await other.connect(device)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        await other.connect(device)
+        self.assertTrue(other.connected)
+        await other.disconnect()
+
+    async def test_other_displays_can_connect_independently(self):
+        other = BleTransport(lambda _message: None)
+        await other.connect(Device("other", BLEDevice("other", "other", {})))
+        self.assertTrue(self.transport.connected)
+        self.assertTrue(other.connected)
+        await other.disconnect()
+
+    async def test_display_remains_reserved_until_disconnect_finishes(self):
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def delayed_disconnect():
+            self.client.is_connected = False
+            self.client.disconnected_callback(self.client)
+            started.set()
+            await finish.wait()
+
+        self.client.disconnect = delayed_disconnect
+        closing = asyncio.create_task(self.transport.disconnect())
+        await started.wait()
+        other = BleTransport(lambda _message: None)
+        device = Device("test", BLEDevice("test", "test", {}))
+        with self.assertRaisesRegex(DeviceError, "another.*tab"):
+            await other.connect(device)
+        finish.set()
+        await closing
+        await other.connect(device)
+        await other.disconnect()
 
 
 if __name__ == "__main__":

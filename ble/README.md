@@ -25,20 +25,25 @@ For facilitator controls without typing commands, see the
 > Linux GUI controls and the diagnostic command were exercised against the
 > board. Physical LED output, Bluefruit compatibility, brightness persistence
 > after that update, interrupted OTA transfers and recovery remain to be
-> verified. Physical recovery is currently unavailable.
+> verified. USB fallback is available for the current setup, but recovery from
+> an interrupted OTA transfer remains unverified.
 > Intermittent unexpected LED colors were subsequently reported with BLE
 > firmware, while the MQTT firmware had appeared stable. BLE now avoids
 > retransmitting unchanged frames more than once per second, except when the
-> output changes. This mitigation has not yet been uploaded or physically
-> tested; it does not establish the cause or guarantee clean output.
+> output changes. This mitigation was included in the November 24 OTA update
+> but has not yet been physically tested; it does not establish the cause or
+> guarantee clean output.
 
-> **Protocol-v2 verification status:** The event/revision protocol and
-> serialized command handling described below have not yet been compiled or
-> tested on the development Mac, nor exercised on the physical board. Build
-> and host tests are deferred to Linux. The ESP32-C3 is not connected over USB;
-> any firmware update and physical stress run must use OTA after confirming
-> board reachability and a recovery path. No USB serial-monitor evidence is
-> available for the current setup.
+> **Protocol-v2 and size verification:** The event/revision protocol and
+> serialized command handling build on Linux, and the BLE host tests and
+> desktop tests pass. Replacing the RGB `sscanf` path reduced the BLE OTA image
+> from 1,312,912 to 1,296,736 bytes; this is below the documented 1,310,720-byte
+> slot by 13,984 bytes. A prior USB read confirmed the board's two 1,310,720-byte
+> OTA slots and their partition table matches the current build. Wi-Fi OTA
+> succeeded on November 24, 2026; protocol-v2 INFO/STATUS and RGB commands were
+> verified over BLE. A subsequent notification-backpressure fix was uploaded
+> and passed 60 brightness/STATUS checks with LEDs disconnected. Physical LED
+> behavior and the full acceptance run after these updates remain unverified.
 
 ## Configuration and build
 

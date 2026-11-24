@@ -66,8 +66,10 @@ and macOS have connected to the ESP32-C3 using Bleak.
    mutating command. If the BLE link is lost, scan and reconnect to inspect the
    state.
 
-Only one BLE client may be able to connect at a time; disconnect other BLE
-apps and other facilitator browser tabs before connecting. For physical use, follow the
+Only one BLE client should control a display at a time. The app rejects a
+second tab connecting to the same display within the same desktop process;
+disconnect other BLE apps or separate desktop processes before connecting.
+For physical use, follow the
 [hardware checklist](../docs/hw_checklist.md) and use a suitable LED power
 source, not USB power for the LED chain.
 
@@ -101,11 +103,13 @@ PYTHONPATH=desktop .venv/bin/python -m unittest discover -s desktop/tests -v
 
 The event/revision protocol requires matching protocol-v2 desktop and BLE
 firmware. The desktop reports incompatible legacy firmware rather than
-silently switching back to polling. On the current development machine,
-macOS compilation and tests have not been verified; build and test validation
-is deferred to Linux. The ESP32-C3 is not connected over USB, so firmware
-deployment and physical stress validation are OTA-only and must be performed
-from Linux after confirming OTA reachability and a recovery path.
+silently switching back to polling. Linux automated tests and firmware builds
+passed, and the protocol-v2 firmware was deployed over Wi-Fi OTA. The Linux
+GUI synchronized with the updated board and exercised timer control and
+completion. A later notification fix passed 60 brightness/STATUS checks and
+a GUI brightness test with LEDs disconnected; see the
+[handover](../docs/linux-handover.md) for results and remaining physical
+acceptance.
 
 The ESP32-C3 has been reached over Linux and macOS BLE and updated over Wi-Fi
 OTA. macOS testing confirmed scanning, BLE connection, all facilitator app

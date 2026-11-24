@@ -15,7 +15,7 @@ DisplayController::DisplayController()
       _color_r(DEFAULT_COLOR_R), _color_g(DEFAULT_COLOR_G), _color_b(DEFAULT_COLOR_B),
       _brightness(DEFAULT_BRIGHTNESS), _mode(DEFAULT_DISPLAY_MODE),
       _counter(0), _counter_target(9999), _counter_up(true),
-      _power_on(true), _current_time(0), _last_update_ms(0),
+      _power_on(true), _last_update_ms(0),
       _timer(nullptr), _led_test_active(false), _led_test_started_ms(0),
       _last_text{}, _last_color(0), _last_show_ms(0), _last_brightness(0),
       _last_frame_valid(false), _last_frame_off(false), _state_generation(0) {
@@ -346,17 +346,6 @@ void DisplayController::_render_timer() {
       ? ((millis() / 500) % 2 == 0 ? _strip->Color(255, 0, 0) : 0)
       : _strip->Color(_color_r, _color_g, _color_b);
   _render_text(text, color, _brightness);
-}
-
-void DisplayController::_update_time_display() {
-  // Update display every second
-  static uint32_t last_second = 0;
-  uint32_t now = millis() / 1000;
-
-  if (now != last_second) {
-    last_second = now;
-    _render_time();
-  }
 }
 
 TimerManager* DisplayController::get_timer_manager() const {

@@ -313,6 +313,8 @@ class CommandWorker:
             item.response = None
             if not response.done():
                 response.cancel()
+            elif not response.cancelled():
+                response.exception()
 
     def _fail_inflight(self, error: Exception) -> None:
         item = self._inflight

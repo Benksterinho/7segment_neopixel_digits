@@ -21,6 +21,7 @@ uint32_t BLEManager::state_revision() const { return fake_revision; }
 uint32_t BLEManager::advance_state_revision() { return ++fake_revision; }
 int BLEManager::send_message(const char* message) {
   response += message;
+  response += '\n';
   return static_cast<int>(response.size());
 }
 bool NVSStorage::clear_all() { return true; }
@@ -49,6 +50,15 @@ int main() {
   assert(commands.process_command("INFO"));
   assert(response.find("Protocol=2|Capabilities=EVENT,REVISION|Boot=4A92C013\n") !=
          std::string::npos);
+  assert(commands.process_command("COLOR:FF00AA"));
+  uint8_t red, green, blue;
+  display.get_color(&red, &green, &blue);
+  assert(red == 255 && green == 0 && blue == 170);
+  assert(commands.process_command("color:ff00aa"));
+  display.get_color(&red, &green, &blue);
+  assert(red == 255 && green == 0 && blue == 170);
+  assert(!commands.process_command("COLOR:FF00A"));
+  assert(!commands.process_command("COLOR:FF00AG"));
   response.clear();
   assert(commands.process_command("STATUS"));
   assert(response.find("STATUS:4A92C013:0|Device=") == 0);

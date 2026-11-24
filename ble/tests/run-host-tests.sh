@@ -9,6 +9,11 @@ cd "$root"
 cxx=${CXX:-c++}
 "$cxx" -std=c++11 -Wall -Wextra -Werror -pedantic \
   -Ible/tests/fakes -Ible/include -Iinclude \
+  ble/tests/test_ble_manager.cpp ble/src/ble_manager.cpp -o "$test_bin"
+"$test_bin"
+
+"$cxx" -std=c++11 -Wall -Wextra -Werror -pedantic \
+  -Ible/tests/fakes -Ible/include -Iinclude \
   ble/tests/test_timer.cpp ble/src/timer_manager.cpp -o "$test_bin"
 "$test_bin"
 

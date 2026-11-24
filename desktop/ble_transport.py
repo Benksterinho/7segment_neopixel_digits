@@ -29,9 +29,12 @@ class Device:
 
 
 class BleTransport:
+    _claimed_devices: dict[str, "BleTransport"] = {}
+
     def __init__(self, on_disconnect: Callable[[str], None]) -> None:
         self._on_disconnect = on_disconnect
         self._client = None
+        self._device_key: str | None = None
         self._buffer = bytearray()
         self._messages: asyncio.Queue[str | Exception] = asyncio.Queue()
         self._write_lock = asyncio.Lock()
@@ -93,25 +96,40 @@ class BleTransport:
             bus.disconnect()
 
     async def connect(self, device: Device) -> None:
-        if self._client is not None:
+        if self._client is not None or self._device_key is not None or self._closing:
             raise RuntimeError("Disconnect the current device first.")
-        client = BleakClient(device.native, disconnected_callback=self._disconnected)
-        self._client = client
+        key = device.native.address.casefold()
+        if key in self._claimed_devices:
+            raise DeviceError("This display is already in use by another app tab.")
+        self._claimed_devices[key] = self
+        self._device_key = key
+        client = None
         try:
+            client = BleakClient(device.native, disconnected_callback=self._disconnected)
+            self._client = client
             await client.connect()
             self._buffer.clear()
             while not self._messages.empty():
                 self._messages.get_nowait()
             await client.start_notify(TX_UUID, self._notification)
-        except Exception:
+            if not client.is_connected:
+                raise ConnectionLost("Bluetooth connection lost during setup.")
+        except (Exception, asyncio.CancelledError):
             self._closing = True
             try:
-                if client.is_connected:
+                if client is not None and client.is_connected:
                     await client.disconnect()
             finally:
                 self._closing = False
                 self._client = None
+                self._release_device()
             raise
+
+    def _release_device(self) -> None:
+        key = self._device_key
+        if key is not None and self._claimed_devices.get(key) is self:
+            del self._claimed_devices[key]
+        self._device_key = None
 
     def _disconnected(self, client: BleakClient) -> None:
         if client is not self._client:
@@ -120,6 +138,7 @@ class BleTransport:
         self._buffer.clear()
         self._messages.put_nowait(ConnectionLost("Bluetooth connection lost."))
         if not self._closing:
+            self._release_device()
             self._on_disconnect("Bluetooth connection lost.")
 
     def _notification(self, _sender: object, data: bytearray) -> None:
@@ -167,4 +186,5 @@ class BleTransport:
             self._client = None
             self._buffer.clear()
             self._messages.put_nowait(ConnectionLost("Disconnected."))
+            self._release_device()
             self._closing = False

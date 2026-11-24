@@ -37,6 +37,10 @@ static bool parse_unsigned(const char* text, unsigned long max, unsigned long& v
   return value <= max;
 }
 
+static uint8_t hex_value(char c) {
+  return static_cast<uint8_t>(c <= '9' ? c - '0' : c - 'A' + 10);
+}
+
 bool CommandHandler::process_command(const char* line) {
   if (!line || strlen(line) == 0) {
     return false;
@@ -132,7 +136,7 @@ bool CommandHandler::_handle_diagnostic(const char* data) {
 
 void CommandHandler::respond(const char* response) {
   if (_ble) {
-    if (_ble->send_message(response) < 0 || _ble->send_message("\n") < 0) {
+    if (_ble->send_message(response) < 0) {
       Serial.println("ERROR: Failed to send BLE response");
     }
   }
@@ -164,14 +168,17 @@ bool CommandHandler::_handle_color(const char* data) {
     return false;
   }
 
-  uint8_t r, g, b;
-  if (strlen(data) != 6 ||
-      strspn(data, "0123456789ABCDEF") != 6 ||
-      sscanf(data, "%02hhx%02hhx%02hhx", &r, &g, &b) != 3) {
+  if (strlen(data) != 6 || strspn(data, "0123456789ABCDEF") != 6) {
     respond_error("COLOR", "Invalid format (use RRGGBB hex)");
     return false;
   }
 
+  const uint8_t r = static_cast<uint8_t>((hex_value(data[0]) << 4) |
+                                         hex_value(data[1]));
+  const uint8_t g = static_cast<uint8_t>((hex_value(data[2]) << 4) |
+                                         hex_value(data[3]));
+  const uint8_t b = static_cast<uint8_t>((hex_value(data[4]) << 4) |
+                                         hex_value(data[5]));
   _display->set_color(r, g, b);
   respond_ok("COLOR", data);
   return true;

@@ -52,30 +52,20 @@ public:
     uint32_t advance_state_revision();
 
     /**
-     * Send message to connected client
-     * Returns: number of bytes written, -1 = error
+     * Send a newline-terminated message to the connected client.
+     * Returns: number of bytes written including newline, -1 = error.
      */
     int send_message(const char* message);
-
-    /**
-     * Get RSSI (signal strength) in dBm
-     * Returns: RSSI value or 0 if not connected
-     */
-    int8_t get_rssi() const;
 
     /**
      * Stop advertising and disconnect
      */
     void stop();
 
-    /**
-     * Restart advertising (after disconnect/timeout)
-     */
-    void restart_advertising();
-
 private:
     bool _initialized;
     std::atomic<bool> _connected;
+    std::atomic<bool> _send_failed;
 
     class ServerCallbacks;
     class RxCallbacks;

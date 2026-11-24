@@ -144,7 +144,6 @@ private:
     uint16_t _counter_target;
     bool _counter_up;
     bool _power_on;
-    time_t _current_time;
     uint32_t _last_update_ms;
     TimerManager* _timer;
     std::atomic<bool> _led_test_active;
@@ -164,8 +163,6 @@ private:
     void _render_timer();     // Phase 2
     void _render_off();
 
-    // Update time display (every second)
-    void _update_time_display();
 };
 
 #endif // BLE_DISPLAY_CONTROLLER_H

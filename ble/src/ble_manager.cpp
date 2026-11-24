@@ -32,7 +32,7 @@ class BLEManager::RxCallbacks : public NimBLECharacteristicCallbacks {
 };
 
 BLEManager::BLEManager()
-    : _initialized(false), _connected(false), _server(nullptr),
+    : _initialized(false), _connected(false), _send_failed(false), _server(nullptr),
       _uart_rx(nullptr), _uart_tx(nullptr), _handler(nullptr),
       _line_length(0), _line_overflow(false), _command_head(0),
       _command_tail(0), _command_count(0), _rejected_command_count(0),
@@ -119,6 +119,7 @@ void BLEManager::update() {
   if (_server) {
     _connected = _server->getConnectedCount() > 0;
   }
+  if (_send_failed) return;
   if (_handler && _dequeue_rejected_command()) {
     _handler->respond_error("COMMAND", "BUSY");
     return;
@@ -130,7 +131,7 @@ void BLEManager::update() {
 }
 
 bool BLEManager::is_connected() const {
-  return _connected.load();
+  return _connected.load() && !_send_failed.load();
 }
 
 uint32_t BLEManager::boot_id() const {
@@ -174,26 +175,42 @@ bool BLEManager::_dequeue_command(char* command, size_t size) {
 }
 
 int BLEManager::send_message(const char* message) {
-  if (!_initialized || !_connected || !_uart_tx || !message) {
+  if (!_initialized || !_connected || _send_failed || !_uart_tx || !message) {
     return -1;
   }
 
   const size_t length = strlen(message);
+  const size_t frame_length = length + 1;
   size_t sent = 0;
-  while (sent < length) {
-    const size_t chunk_size = length - sent > 20 ? 20 : length - sent;
-    const auto* chunk =
-        reinterpret_cast<const uint8_t*>(message + sent);
-    if (!_uart_tx->notify(chunk, chunk_size)) {
-      return -1;
+  while (sent < frame_length) {
+    const size_t chunk_size = frame_length - sent > 20 ? 20 : frame_length - sent;
+    uint8_t chunk[20];
+    for (size_t i = 0; i < chunk_size; ++i) {
+      const size_t index = sent + i;
+      chunk[i] = index == length ? '\n' : static_cast<uint8_t>(message[index]);
+    }
+
+    const uint32_t started = millis();
+    while (true) {
+      if (!_connected) return -1;
+      if (_uart_tx->notify(chunk, chunk_size)) break;
+      if (millis() - started >= 100) {
+        Serial.println("ERROR: BLE notification timed out; disconnecting client");
+        _send_failed = true;
+        if (_server) {
+          for (const auto peer : _server->getPeerDevices()) {
+            if (!_server->disconnect(peer)) {
+              Serial.println("ERROR: Failed to disconnect BLE client");
+            }
+          }
+        }
+        return -1;
+      }
+      delay(2);
     }
     sent += chunk_size;
   }
   return static_cast<int>(sent);
-}
-
-int8_t BLEManager::get_rssi() const {
-  return _connected.load() ? -50 : 0;
 }
 
 void BLEManager::stop() {
@@ -207,14 +224,9 @@ void BLEManager::stop() {
   }
 }
 
-void BLEManager::restart_advertising() {
-  if (_initialized && !_connected.load()) {
-    NimBLEDevice::startAdvertising();
-  }
-}
-
 void BLEManager::_on_connect() {
   if (g_ble_manager) {
+    g_ble_manager->_send_failed = false;
     g_ble_manager->_connected = true;
     g_ble_manager->_line_length = 0;
     g_ble_manager->_line_overflow = false;

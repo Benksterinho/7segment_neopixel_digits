@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import unittest
 
 from ble_transport import ConnectionLost
@@ -52,7 +53,10 @@ class FakeTransport:
         self.in_flight -= 1
 
     async def next_message(self):
-        return await self.messages.get()
+        message = await self.messages.get()
+        if isinstance(message, Exception):
+            raise message
+        return message
 
 
 class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
@@ -120,6 +124,31 @@ class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
             await active
         with self.assertRaises(ConnectionLost):
             await queued
+
+    async def test_disconnect_during_send_does_not_leak_response_exception(self):
+        started = asyncio.Event()
+
+        async def blocked_send(_command):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.transport.send = blocked_send
+        loop = asyncio.get_running_loop()
+        previous_handler = loop.get_exception_handler()
+        unhandled = []
+        loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
+        try:
+            active = asyncio.create_task(self.worker.execute("BRIGHT:100"))
+            await started.wait()
+            await self.transport.messages.put(ConnectionLost("Bluetooth connection lost."))
+            with self.assertRaises(ConnectionLost):
+                await active
+            await self.worker.stop()
+            gc.collect()
+            await asyncio.sleep(0)
+            self.assertFalse(unhandled, unhandled)
+        finally:
+            loop.set_exception_handler(previous_handler)
 
 
 if __name__ == "__main__":
