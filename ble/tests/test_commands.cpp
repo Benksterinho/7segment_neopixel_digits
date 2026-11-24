@@ -48,7 +48,7 @@ int main() {
 
   response.clear();
   assert(commands.process_command("INFO"));
-  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION,TXID|Boot=4A92C013\n") !=
+  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA|Boot=4A92C013\n") !=
          std::string::npos);
   assert(commands.process_command("COLOR:FF00AA"));
   uint8_t red, green, blue;
@@ -63,7 +63,8 @@ int main() {
   assert(commands.process_command("STATUS"));
   assert(response.find("STATUS:4A92C013:0|Device=") == 0);
   assert(response.find("|Clock=") != std::string::npos);
-  assert(response.find("|Diagnostic=off\n") != std::string::npos);
+  assert(response.find("|Diagnostic=off|OTA=") != std::string::npos);
+  assert(response.find("|OTA=OFF|OTA_IP=none|OTA_ERROR=none\n") != std::string::npos);
   response.clear();
   commands.publish_state_event();
   assert(response.find("EVENT:4A92C013:1|Device=") == 0);
@@ -90,6 +91,21 @@ int main() {
   commands.respond_busy("@4294967295:POWER:ON");
   assert(response == "@4294967295:ERROR:COMMAND:BUSY\n");
   assert(commands.process_command("POWER:ON"));
+
+  response.clear();
+  assert(commands.process_command("@21:OTA:ENABLE"));
+  assert(response.find("@21:OK:OTA:enabling\n") != std::string::npos);
+  assert(response.find("EVENT:4A92C013:") != std::string::npos);
+  assert(response.find("|OTA=CONNECTING|") != std::string::npos);
+  assert(commands.ota_state() == OTA_CONNECTING);
+  response.clear();
+  assert(commands.process_command("@22:OTA:STATUS"));
+  assert(response == "@22:OK:OTA:CONNECTING\n");
+  response.clear();
+  assert(commands.process_command("@23:OTA:DISABLE"));
+  assert(response.find("@23:OK:OTA:off\n") != std::string::npos);
+  assert(commands.ota_state() == OTA_OFF);
+  assert(!commands.process_command("@24:OTA:INVALID"));
 
   response.clear();
   assert(commands.process_command("DIAG:START"));

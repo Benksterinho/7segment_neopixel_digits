@@ -12,11 +12,26 @@
 
 CommandHandler::CommandHandler(DisplayController* display, BLEManager* ble)
     : _display(display), _ble(ble), _timer_direction(TIMER_DOWN), _timer_seconds(0),
-      _transaction_id(0) {
+      _transaction_id(0), _ota_state(OTA_OFF) {
+  _ota_ip[0] = '\0';
+  _ota_error[0] = '\0';
 }
 
 timer_direction_t CommandHandler::timer_direction() const { return _timer_direction; }
 uint32_t CommandHandler::timer_seconds() const { return _timer_seconds; }
+ble_ota_state_t CommandHandler::ota_state() const { return _ota_state; }
+const char* CommandHandler::ota_ip() const { return _ota_ip; }
+const char* CommandHandler::ota_error() const { return _ota_error; }
+
+void CommandHandler::set_ota_state(ble_ota_state_t state, const char* ip,
+                                  const char* error, bool publish) {
+  _ota_state = state;
+  snprintf(_ota_ip, sizeof(_ota_ip), "%s",
+           ip && ip[0] ? ip : "none");
+  snprintf(_ota_error, sizeof(_ota_error), "%s",
+           error && error[0] ? error : "none");
+  if (publish) publish_state_event();
+}
 
 bool CommandHandler::restore_timer_settings(timer_direction_t direction, uint32_t seconds) {
   if ((direction != TIMER_DOWN && direction != TIMER_UP) ||
@@ -174,7 +189,7 @@ bool CommandHandler::_handle_diagnostic(const char* data) {
 
 void CommandHandler::respond(const char* response) {
   if (_ble) {
-    char framed[400];
+    char framed[512];
     if (_transaction_id) {
       snprintf(framed, sizeof(framed), "@%lu:%s",
                static_cast<unsigned long>(_transaction_id), response);
@@ -399,7 +414,7 @@ bool CommandHandler::_handle_ping(const char*) {
 void CommandHandler::_send_info_string() {
   char response[128];
   snprintf(response, sizeof(response),
-           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION,TXID|Boot=%08lX",
+           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA|Boot=%08lX",
            BLE_DEVICE_NAME, static_cast<unsigned long>(_ble->boot_id()));
   respond(response);
 }
@@ -407,8 +422,8 @@ void CommandHandler::_send_info_string() {
 void CommandHandler::_send_snapshot(const char* message_type) {
   char display[128];
   char timer[48];
-  char body[320];
-  char response[384];
+  char body[420];
+  char response[484];
   _display->get_status_string(display, sizeof(display));
   _display->get_timer_manager()->get_status_string(timer, sizeof(timer));
   const char* display_fields = strncmp(display, "INFO:", 5) == 0
@@ -416,12 +431,18 @@ void CommandHandler::_send_snapshot(const char* message_type) {
   snprintf(
       body, sizeof(body),
       "%s|%s|CounterDirection=%s|CounterTarget=%u|TimerSetting=%s:%lu"
-      "|Clock=%s|Diagnostic=%s",
+      "|Clock=%s|Diagnostic=%s|OTA=%s|OTA_IP=%s|OTA_ERROR=%s",
       display_fields, timer, _display->counter_counts_up() ? "UP" : "DOWN",
       _display->counter_target(), _timer_direction == TIMER_UP ? "UP" : "DOWN",
       static_cast<unsigned long>(_timer_seconds),
       _display->is_clock_set() ? "set" : "unset",
-      _display->is_led_test_active() ? "on" : "off");
+      _display->is_led_test_active() ? "on" : "off",
+      _ota_state == OTA_CONNECTING ? "CONNECTING" :
+      _ota_state == OTA_READY ? "READY" :
+      _ota_state == OTA_UPDATING ? "UPDATING" :
+      _ota_state == OTA_ERROR ? "ERROR" : "OFF",
+      _ota_ip[0] ? _ota_ip : "none",
+      _ota_error[0] ? _ota_error : "none");
   snprintf(response, sizeof(response), "%s:%08lX:%lu|%s", message_type,
            static_cast<unsigned long>(_ble->boot_id()),
            static_cast<unsigned long>(_ble->state_revision()), body);
@@ -516,7 +537,35 @@ bool CommandHandler::_handle_timer(const char* data) {
 // ============================================================================
 
 bool CommandHandler::_handle_ota(const char* data) {
-  (void)data;
-  respond_error("OTA", "OTA not implemented");
+  if (strcmp(data, "ENABLE") == 0) {
+    if (_ota_state == OTA_UPDATING) {
+      respond_error("OTA", "Already updating");
+      return false;
+    }
+    set_ota_state(OTA_CONNECTING, nullptr, nullptr, false);
+    respond_ok("OTA", "enabling");
+    publish_state_event();
+    return true;
+  }
+  if (strcmp(data, "DISABLE") == 0) {
+    if (_ota_state == OTA_UPDATING) {
+      respond_error("OTA", "Already updating");
+      return false;
+    }
+    set_ota_state(OTA_OFF, nullptr, nullptr, false);
+    respond_ok("OTA", "off");
+    publish_state_event();
+    return true;
+  }
+  if (strcmp(data, "STATUS") == 0) {
+    const char* state =
+        _ota_state == OTA_CONNECTING ? "CONNECTING" :
+        _ota_state == OTA_READY ? "READY" :
+        _ota_state == OTA_UPDATING ? "UPDATING" :
+        _ota_state == OTA_ERROR ? "ERROR" : "OFF";
+    respond_ok("OTA", state);
+    return true;
+  }
+  respond_error("OTA", "Use ENABLE or DISABLE");
   return false;
 }

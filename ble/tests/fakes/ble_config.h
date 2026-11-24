@@ -11,6 +11,7 @@
 #define SERIAL_BAUD 115200
 #define WIFI_SSID ""
 #define WIFI_PASSWORD ""
+#define OTA_PASSWORD ""
 #define TIMEZONE_STRING "UTC0"
 #define USE_NTP_SYNC 0
 #define NTP_SERVER "pool.ntp.org"

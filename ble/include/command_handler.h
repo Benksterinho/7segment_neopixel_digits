@@ -16,6 +16,14 @@
 class DisplayController;
 class BLEManager;
 
+typedef enum {
+    OTA_OFF = 0,
+    OTA_CONNECTING = 1,
+    OTA_READY = 2,
+    OTA_UPDATING = 3,
+    OTA_ERROR = 4
+} ble_ota_state_t;
+
 class CommandHandler {
 public:
     /**
@@ -34,6 +42,11 @@ public:
     timer_direction_t timer_direction() const;
     uint32_t timer_seconds() const;
     bool restore_timer_settings(timer_direction_t direction, uint32_t seconds);
+    ble_ota_state_t ota_state() const;
+    const char* ota_ip() const;
+    const char* ota_error() const;
+    void set_ota_state(ble_ota_state_t state, const char* ip = nullptr,
+                       const char* error = nullptr, bool publish = true);
 
     /**
      * Send message back to app via BLE
@@ -56,6 +69,9 @@ private:
     timer_direction_t _timer_direction;
     uint32_t _timer_seconds;
     uint32_t _transaction_id;
+    ble_ota_state_t _ota_state;
+    char _ota_ip[16];
+    char _ota_error[24];
     bool _process_command(const char* line);
 
     // Command handlers

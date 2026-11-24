@@ -142,6 +142,9 @@ POWER:OFF
 SYNC_TIME:1700000000
 DIAG:START
 DIAG:STOP
+OTA:ENABLE
+OTA:DISABLE
+OTA:STATUS
 STATUS
 INFO
 MODES
@@ -155,8 +158,30 @@ since the Unix epoch; it does not fetch the time from the phone automatically.
 `INFO` advertises the protocol version, supported capabilities, and a
 per-boot identifier. `STATUS` is a complete authoritative snapshot including
 display/timer state, configured counter direction and target, saved timer
-setting, clock-set state, and diagnostic state. `RESET` restores defaults and
+setting, clock-set state, diagnostic state, and authoritative OTA state.
+`RESET` restores defaults and
 clears only the BLE settings namespace; it does not reboot the board.
+
+### Temporary Wi-Fi / OTA maintenance mode
+
+Normal BLE facilitator operation keeps Wi-Fi off and does not start the OTA
+service. Wi-Fi and OTA are enabled together with `OTA:ENABLE`.
+
+`OTA:ENABLE` acknowledges with `OK:OTA:enabling` and does not imply that Wi-Fi
+has connected or OTA is ready. The authoritative state appears in STATUS and
+EVENT lines as `OTA=OFF`, `OTA=CONNECTING`, `OTA=READY`, `OTA=UPDATING`, or
+`OTA=ERROR`. READY snapshots include `OTA_IP=<address>` and error snapshots
+include a short `OTA_ERROR=<reason>`.
+
+Normal operation remains BLE-controlled: `SYNC_TIME` does not require Wi-Fi,
+and timer, counter, display, and brightness state are unchanged by OTA mode.
+Wi-Fi association has a 30-second timeout. READY OTA mode has a 10-minute idle
+maintenance timeout; an active OTA transfer sets UPDATING and suppresses that
+timeout. BLE remains active while OTA mode is enabled.
+
+Configure Wi-Fi credentials and, optionally, `OTA_PASSWORD` in
+`ble/config/ble_config.h`. USB upload remains the recovery method. This
+feature does not add a boot-time OTA window.
 
 ### Protocol version 2 state events
 

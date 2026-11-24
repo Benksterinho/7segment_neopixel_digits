@@ -38,6 +38,7 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.app.busy = False
         self.app.pending_commands = 0
         self.app.pending_power = None
+        self.app.pending_ota = None
         self.app.power_response_received = False
         self.app.power_state_confirmed = False
         self.app.power_reconciling = False
@@ -59,6 +60,18 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.app.worker.execute.assert_awaited_once_with("COUNTER:NEXT")
         self.app.transport.send.assert_not_called()
         self.assertEqual(self.app.pending_commands, 0)
+
+    async def test_ota_control_uses_normal_worker_and_waits_for_state(self):
+        await self.app.toggle_ota()
+        self.assertEqual(self.app.worker.execute.await_args.args[0], "OTA:ENABLE")
+        self.assertTrue(self.app.pending_ota)
+        self.app.handle_message(parse_message(
+            STATUS.replace("STATUS:", "EVENT:").replace(":1|", ":2|").replace(
+                "|Diagnostic=off",
+                "|Diagnostic=off|OTA=CONNECTING|OTA_IP=none|OTA_ERROR=none",
+            )
+        ))
+        self.assertIsNone(self.app.pending_ota)
 
     async def test_events_render_central_state_and_ignore_stale_snapshot(self):
         event = (

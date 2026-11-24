@@ -57,6 +57,11 @@ and macOS have connected to the ESP32-C3 using Bleak.
    persist changes to display settings. Other control commands end the test.
    Look for unlit pixels or incorrect positions; this is not an electrical
    safety check or an individual pixel walk.
+   In the same Developer-mode Diagnostics tab, **Enable OTA mode** starts
+   temporary Wi-Fi/OTA maintenance. The displayed OTA state and IP come only
+   from firmware STATUS/EVENT snapshots. **Disable OTA mode** is available
+   while CONNECTING or READY and stops Wi-Fi without changing the normal
+   facilitator controls.
 6. After connecting, the app checks firmware protocol capabilities and reads a
    complete state snapshot before enabling controls. State-change notifications
    update the interface; STATUS is used for reconnect, recovery, and a

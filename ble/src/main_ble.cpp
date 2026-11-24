@@ -25,6 +25,10 @@ static DisplayController* g_display_controller = nullptr;
 static BLEManager* g_ble_manager = nullptr;
 static CommandHandler* g_command_handler = nullptr;
 static bool g_ota_initialized = false;
+static bool g_ota_wifi_started = false;
+static bool g_ota_ntp_started = false;
+static uint32_t g_ota_connect_started_ms = 0;
+static uint32_t g_ota_ready_started_ms = 0;
 static SavedDisplayState g_saved_state;
 static uint32_t g_state_changed_ms;
 static bool g_state_dirty = false;
@@ -181,16 +185,6 @@ void setup() {
     }
     g_last_state_marker = read_state_marker();
 
-    if (WIFI_SSID[0] != '\0') {
-        WiFi.mode(WIFI_STA);
-        WiFi.setAutoReconnect(true);
-        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-        if (USE_NTP_SYNC) configTzTime(TIMEZONE_STRING, NTP_SERVER);
-        Serial.println("WiFi connecting for OTA");
-    } else {
-        Serial.println("ERROR: WiFi credentials missing; OTA unavailable");
-    }
-
     if (BLE_DEBUG) {
         Serial.println("✓ BLE initialized and advertising");
         Serial.printf("  Device Name: %s\n", BLE_DEVICE_NAME);
@@ -204,19 +198,109 @@ void setup() {
 // ============================================================================
 
 void loop() {
-    if (WiFi.status() == WL_CONNECTED) {
-        if (!g_ota_initialized) {
-            ArduinoOTA.setHostname(BLE_DEVICE_NAME);
-            Serial.println("WARNING: OTA has no password; use a trusted network");
-            ArduinoOTA.onError([](ota_error_t error) {
-                Serial.printf("OTA error: %u\n", error);
-            });
-            ArduinoOTA.begin();
-            g_ota_initialized = true;
-            Serial.print("OTA ready at ");
-            Serial.println(WiFi.localIP());
+    const ble_ota_state_t ota_state = g_command_handler->ota_state();
+
+    if (ota_state == OTA_CONNECTING) {
+        if (!g_ota_wifi_started) {
+            if (WIFI_SSID[0] == '\0') {
+                g_command_handler->set_ota_state(
+                    OTA_ERROR, nullptr, "NO_CREDENTIALS");
+            } else {
+                WiFi.mode(WIFI_STA);
+                WiFi.setAutoReconnect(false);
+                WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+                g_ota_wifi_started = true;
+                g_ota_connect_started_ms = millis();
+                Serial.println("WiFi connecting for OTA");
+            }
+        } else if (WiFi.status() == WL_CONNECTED) {
+            if (!g_ota_initialized) {
+                ArduinoOTA.setHostname(BLE_DEVICE_NAME);
+#ifdef OTA_PASSWORD
+                if (OTA_PASSWORD[0] != '\0') {
+                    ArduinoOTA.setPassword(OTA_PASSWORD);
+                }
+#endif
+                ArduinoOTA.onStart([]() {
+                    const IPAddress ip = WiFi.localIP();
+                    char ip_text[16];
+                    snprintf(ip_text, sizeof(ip_text), "%u.%u.%u.%u",
+                             static_cast<unsigned>(ip[0]),
+                             static_cast<unsigned>(ip[1]),
+                             static_cast<unsigned>(ip[2]),
+                             static_cast<unsigned>(ip[3]));
+                    g_command_handler->set_ota_state(
+                        OTA_UPDATING, ip_text, nullptr);
+                    Serial.println("OTA update started");
+                });
+                ArduinoOTA.onEnd([]() {
+                    Serial.println("OTA update complete; rebooting");
+                });
+                ArduinoOTA.onError([](ota_error_t error) {
+                    Serial.printf("OTA error: %u\n", error);
+                    g_command_handler->set_ota_state(
+                        OTA_ERROR, nullptr, "OTA_UPLOAD_FAILED");
+                });
+                ArduinoOTA.begin();
+                g_ota_initialized = true;
+                if (USE_NTP_SYNC && !g_ota_ntp_started) {
+                    configTzTime(TIMEZONE_STRING, NTP_SERVER);
+                    g_ota_ntp_started = true;
+                }
+            }
+            if (g_ota_initialized &&
+                g_command_handler->ota_state() == OTA_CONNECTING) {
+                const IPAddress ip = WiFi.localIP();
+                char ip_text[16];
+                snprintf(ip_text, sizeof(ip_text), "%u.%u.%u.%u",
+                         static_cast<unsigned>(ip[0]),
+                         static_cast<unsigned>(ip[1]),
+                         static_cast<unsigned>(ip[2]),
+                         static_cast<unsigned>(ip[3]));
+                g_command_handler->set_ota_state(
+                    OTA_READY, ip_text, nullptr);
+                g_ota_ready_started_ms = millis();
+                Serial.print("OTA ready at ");
+                Serial.println(ip_text);
+            }
+        } else if (g_ota_connect_started_ms != 0 &&
+                   millis() - g_ota_connect_started_ms >= 30000) {
+            g_command_handler->set_ota_state(
+                OTA_ERROR, nullptr, "ASSOCIATION_FAILED");
         }
-        ArduinoOTA.handle();
+    } else if (ota_state == OTA_READY) {
+        if (WiFi.status() != WL_CONNECTED) {
+            g_command_handler->set_ota_state(
+                OTA_ERROR, nullptr, "WIFI_DISCONNECTED");
+        } else {
+            ArduinoOTA.handle();
+            if (g_ota_ready_started_ms != 0 &&
+                millis() - g_ota_ready_started_ms >= 600000) {
+                g_command_handler->set_ota_state(
+                    OTA_OFF, nullptr, nullptr);
+            }
+        }
+    } else if (ota_state == OTA_UPDATING) {
+        if (WiFi.status() == WL_CONNECTED) {
+            ArduinoOTA.handle();
+        }
+    }
+
+    const ble_ota_state_t current_ota_state = g_command_handler->ota_state();
+    if (current_ota_state == OTA_OFF ||
+        current_ota_state == OTA_ERROR) {
+        if (g_ota_initialized) {
+            ArduinoOTA.end();
+            g_ota_initialized = false;
+        }
+        if (g_ota_wifi_started || WiFi.status() == WL_CONNECTED) {
+            WiFi.setAutoReconnect(false);
+            WiFi.disconnect(true);
+            WiFi.mode(WIFI_OFF);
+            g_ota_wifi_started = false;
+            g_ota_connect_started_ms = 0;
+            g_ota_ready_started_ms = 0;
+        }
     }
     // Update BLE (handle connections)
     if (g_ble_manager) {

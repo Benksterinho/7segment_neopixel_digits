@@ -19,6 +19,9 @@ class Status:
     counter_target: int
     timer_setting_direction: str
     timer_setting_seconds: int
+    ota_state: str = "OFF"
+    ota_ip: str = "none"
+    ota_error: str = "none"
 
 
 @dataclass(frozen=True)
@@ -82,21 +85,50 @@ def parse_snapshot(line: str) -> DeviceSnapshot:
         raise ValueError(f"Invalid state revision: {line}")
 
     fields = body.split("|")
-    if len(fields) != 12:
+    if len(fields) not in (12, 15):
         raise ValueError(f"Unrecognized device snapshot fields: {line}")
-    if not fields[-2].startswith("Clock=") or fields[-2][6:] not in ("set", "unset"):
+    ota_state = "OFF"
+    ota_ip = "none"
+    ota_error = "none"
+    if len(fields) == 12:
+        clock_index = -2
+        diagnostic_index = -1
+        legacy_fields = fields[:-2]
+    else:
+        clock_index = -5
+        diagnostic_index = -4
+        legacy_fields = fields[:-5]
+        ota_index = -3
+        ip_index = -2
+        error_index = -1
+        if not fields[ota_index].startswith("OTA="):
+            raise ValueError(f"Invalid OTA state: {line}")
+        ota_state = fields[ota_index][4:]
+        if ota_state not in ("OFF", "CONNECTING", "READY", "UPDATING", "ERROR"):
+            raise ValueError(f"Invalid OTA state: {line}")
+        if not fields[ip_index].startswith("OTA_IP="):
+            raise ValueError(f"Invalid OTA IP: {line}")
+        ota_ip = fields[ip_index][7:]
+        if not fields[error_index].startswith("OTA_ERROR="):
+            raise ValueError(f"Invalid OTA error: {line}")
+        ota_error = fields[error_index][10:]
+
+    if not fields[clock_index].startswith("Clock=") or fields[clock_index][6:] not in ("set", "unset"):
         raise ValueError(f"Invalid clock state: {line}")
-    if not fields[-1].startswith("Diagnostic=") or fields[-1][11:] not in ("on", "off"):
+    if not fields[diagnostic_index].startswith("Diagnostic=") or fields[diagnostic_index][11:] not in ("on", "off"):
         raise ValueError(f"Invalid diagnostic state: {line}")
 
-    legacy_body = "|".join(fields[:-2])
+    legacy_body = "|".join(legacy_fields)
+    clock_set = fields[clock_index][6:] == "set"
+    diagnostic = fields[diagnostic_index][11:] == "on"
     status = parse_status(f"INFO:{legacy_body}")
+    status = replace(status, ota_state=ota_state, ota_ip=ota_ip, ota_error=ota_error)
     return DeviceSnapshot(
         status=status,
         boot_id=int(boot_id, 16),
         revision=int(revision),
-        clock_set=fields[-2][6:] == "set",
-        diagnostic=fields[-1][11:] == "on",
+        clock_set=clock_set,
+        diagnostic=diagnostic,
     )
 
 

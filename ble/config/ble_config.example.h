@@ -50,6 +50,8 @@
 // WiFi credentials are required for OTA, even when NTP is disabled.
 #define WIFI_SSID ""
 #define WIFI_PASSWORD ""
+// Optional OTA upload password. Leave empty to disable OTA authentication.
+#define OTA_PASSWORD ""
 
 // NTP Server
 #define NTP_SERVER "pool.ntp.org"

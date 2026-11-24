@@ -53,6 +53,27 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(parse_message("OK:POWER:off").command, "POWER")
         self.assertEqual(parse_message("ERROR:TIMER:Not running").data, "Not running")
 
+    def test_v2_snapshot_parses_authoritative_ota_state(self):
+        ota_status = STATUS_V2.replace(
+            "|Diagnostic=off",
+            "|Diagnostic=off|OTA=READY|OTA_IP=192.168.1.50|OTA_ERROR=none",
+        )
+        snapshot = parse_snapshot(ota_status)
+        self.assertEqual(snapshot.status.ota_state, "READY")
+        self.assertEqual(snapshot.status.ota_ip, "192.168.1.50")
+        self.assertEqual(snapshot.status.ota_error, "none")
+
+        legacy = parse_snapshot(STATUS_V2)
+        self.assertEqual(legacy.status.ota_state, "OFF")
+
+    def test_v2_snapshot_rejects_bad_ota_state(self):
+        ota_status = STATUS_V2.replace(
+            "|Diagnostic=off",
+            "|Diagnostic=off|OTA=UNKNOWN|OTA_IP=none|OTA_ERROR=none",
+        )
+        with self.assertRaises(ValueError):
+            parse_snapshot(ota_status)
+
     def test_v2_snapshot_rejects_bad_revision_and_fields(self):
         for line in (
             STATUS_V2.replace(":42|", ":4294967296|"),

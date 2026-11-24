@@ -7,6 +7,7 @@
 #include <WiFi.h>
 #include <cassert>
 #include <string>
+#include <cstring>
 
 FakeSerial Serial;
 FakeArduinoOTA ArduinoOTA;
@@ -162,6 +163,13 @@ int main() {
   g_ota_initialized = false;
   setup();
   assert(!g_display_controller->is_led_test_active());
+  assert(g_command_handler->process_command("OTA:ENABLE"));
+  loop();
+  assert(g_command_handler->ota_state() == OTA_ERROR);
+  assert(strcmp(g_command_handler->ota_error(), "NO_CREDENTIALS") == 0);
+  assert(g_command_handler->process_command("OTA:DISABLE"));
+  loop();
+  assert(g_command_handler->ota_state() == OTA_OFF);
   delete g_command_handler;
   delete g_ble_manager;
   delete g_display_controller;

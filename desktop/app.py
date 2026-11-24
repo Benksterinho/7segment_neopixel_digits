@@ -28,6 +28,7 @@ class Facilitator:
         self.busy = False
         self.pending_commands = 0
         self.pending_power: bool | None = None
+        self.pending_ota: bool | None = None
         self.power_response_received = False
         self.power_state_confirmed = False
         self.power_reconciling = False
@@ -484,6 +485,12 @@ class Facilitator:
                                 "Stop LED test", lambda: self.command("DIAG:STOP"), "danger"
                             )
                         ui.label("LED test shows dim red for 30 seconds.").classes("card-note")
+                        ui.label("Firmware / Maintenance").classes("card-heading")
+                        self.ota_status_label = ui.label("OTA mode: unavailable").classes("card-status")
+                        self.ota_ip_label = ui.label("IP: unavailable").classes("card-status")
+                        self.ota_button = ui.button(
+                            "Enable OTA mode", on_click=self.toggle_ota
+                        ).classes("action-button button-primary")
 
             with ui.row().classes("footer-area"):
                 ui.label("Local control · 127.0.0.1").classes("footer-note")
@@ -514,6 +521,20 @@ class Facilitator:
         if not enabled and self.panels.value in (self.diagnostics_tab, "Diagnostics"):
             self.panels.set_value(self.timer_tab)
         self.diagnostics_tab.set_visibility(enabled)
+
+    async def toggle_ota(self) -> None:
+        if (
+            self.status is None or self.pending_ota is not None or self.busy
+            or not self.transport.connected or self.worker is None
+            or self.state.synchronizing or self.state.degraded
+        ):
+            return
+        enable = self.status.ota_state not in ("CONNECTING", "READY", "UPDATING")
+        if self.status.ota_state == "UPDATING":
+            return
+        self.pending_ota = enable
+        self.update_controls()
+        await self.command("OTA:ENABLE" if enable else "OTA:DISABLE")
 
     async def toggle_power(self) -> None:
         if (
@@ -605,6 +626,30 @@ class Facilitator:
             self.endpoint, self.color, self.brightness,
         ):
             control.set_enabled(synchronized and not self.busy)
+        ota_status = self.status.ota_state if self.status is not None else "OFF"
+        ota_ip = self.status.ota_ip if self.status is not None else "none"
+        ota_error = self.status.ota_error if self.status is not None else "none"
+        if hasattr(self, "ota_status_label"):
+            state_text = ota_status
+            if ota_status == "ERROR":
+                state_text += f" ({ota_error})"
+            self.ota_status_label.set_text(f"OTA mode: {state_text}")
+            self.ota_ip_label.set_text(
+                f"IP: {ota_ip}" if ota_status == "READY" else "IP: unavailable"
+            )
+        if hasattr(self, "ota_button"):
+            ota_action_busy = self.pending_ota is not None
+            ota_updating = ota_status == "UPDATING"
+            self.ota_button.set_text(
+                "Disable OTA mode"
+                if ota_status in ("CONNECTING", "READY")
+                else "Enable OTA mode"
+            )
+            self.ota_button.set_enabled(
+                synchronized and not self.busy
+                and not ota_action_busy and not ota_updating
+                and not self.state.degraded
+            )
         self.scan_button.set_enabled(not connected and not self.busy)
         self.device_select.set_enabled(not connected and not self.busy)
         self.connect_button.set_enabled(
@@ -618,6 +663,7 @@ class Facilitator:
     def clear_status(self) -> None:
         self.state.disconnect()
         self.pending_power = None
+        self.pending_ota = None
         self.power_response_received = False
         self.power_state_confirmed = False
         self.power_reconciling = False
@@ -784,6 +830,13 @@ class Facilitator:
             )
             if accepted:
                 self.render_status(message.snapshot.status)
+            if getattr(self, "pending_ota", None) is not None:
+                ota_state = message.snapshot.status.ota_state
+                if (
+                    (self.pending_ota and ota_state != "OFF")
+                    or (not self.pending_ota and ota_state == "OFF")
+                ):
+                    self.pending_ota = None
             if self.pending_power is not None and not self.state.degraded:
                 if message.kind == "STATUS" and self.power_reconciling:
                     self.pending_power = None
