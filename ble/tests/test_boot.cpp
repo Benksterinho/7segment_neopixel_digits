@@ -16,12 +16,16 @@ uint32_t millis() { return now_ms; }
 void delay(uint32_t ms) { now_ms += ms; }
 void configTzTime(const char*, const char*) {}
 
+static uint32_t fake_revision;
 BLEManager::BLEManager() {}
 BLEManager::~BLEManager() {}
 bool BLEManager::begin() { return true; }
 void BLEManager::set_command_handler(CommandHandler*) {}
 void BLEManager::update() {}
 bool BLEManager::is_connected() const { return false; }
+uint32_t BLEManager::boot_id() const { return 0x4A92C013; }
+uint32_t BLEManager::state_revision() const { return fake_revision; }
+uint32_t BLEManager::advance_state_revision() { return ++fake_revision; }
 int BLEManager::send_message(const char*) { return 1; }
 
 static bool has_saved;

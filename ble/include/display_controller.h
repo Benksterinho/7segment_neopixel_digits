@@ -108,6 +108,9 @@ public:
      * Get power state
      */
     bool is_power_on() const;
+    bool is_clock_set() const;
+    bool is_led_test_active() const;
+    uint32_t get_state_generation() const;
 
     bool start_led_test();
     void stop_led_test();
@@ -152,6 +155,7 @@ private:
     uint8_t _last_brightness;
     bool _last_frame_valid;
     bool _last_frame_off;
+    uint32_t _state_generation;
 
     // Rendering helpers
     void _render_text(const char* text, uint32_t color, uint8_t brightness);

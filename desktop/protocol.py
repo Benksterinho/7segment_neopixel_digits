@@ -21,6 +21,27 @@ class Status:
     timer_setting_seconds: int
 
 
+@dataclass(frozen=True)
+class DeviceSnapshot:
+    status: Status
+    boot_id: int
+    revision: int
+    clock_set: bool
+    diagnostic: bool
+
+
+@dataclass(frozen=True)
+class ProtocolMessage:
+    kind: str
+    raw: str
+    command: str | None = None
+    data: str = ""
+    snapshot: DeviceSnapshot | None = None
+    protocol_version: int | None = None
+    capabilities: frozenset[str] = frozenset()
+    boot_id: int | None = None
+
+
 def parse_status(line: str) -> Status:
     match = re.fullmatch(
         r"INFO:Device=([^|]+)\|Mode=(TIME|COUNTER|TIMER|OFF)"
@@ -49,6 +70,80 @@ def parse_status(line: str) -> Status:
         counter_direction, int(counter_target), setting_direction,
         int(setting_seconds),
     )
+
+
+def parse_snapshot(line: str) -> DeviceSnapshot:
+    match = re.fullmatch(r"(?:STATUS|EVENT):([0-9A-Fa-f]{8}):(\d+)\|(.*)", line)
+    if not match:
+        raise ValueError(f"Unrecognized device snapshot: {line}")
+    boot_id, revision, body = match.groups()
+    if int(revision) > 0xFFFFFFFF:
+        raise ValueError(f"Invalid state revision: {line}")
+
+    fields = body.split("|")
+    if len(fields) != 12:
+        raise ValueError(f"Unrecognized device snapshot fields: {line}")
+    if not fields[-2].startswith("Clock=") or fields[-2][6:] not in ("set", "unset"):
+        raise ValueError(f"Invalid clock state: {line}")
+    if not fields[-1].startswith("Diagnostic=") or fields[-1][11:] not in ("on", "off"):
+        raise ValueError(f"Invalid diagnostic state: {line}")
+
+    legacy_body = "|".join(fields[:-2])
+    status = parse_status(f"INFO:{legacy_body}")
+    return DeviceSnapshot(
+        status=status,
+        boot_id=int(boot_id, 16),
+        revision=int(revision),
+        clock_set=fields[-2][6:] == "set",
+        diagnostic=fields[-1][11:] == "on",
+    )
+
+
+def parse_message(line: str) -> ProtocolMessage:
+    if line.startswith("EVENT:"):
+        return ProtocolMessage("EVENT", line, snapshot=parse_snapshot(line))
+    if line.startswith("STATUS:"):
+        return ProtocolMessage("STATUS", line, snapshot=parse_snapshot(line))
+    if line == "PONG":
+        return ProtocolMessage("PONG", line)
+    if line.startswith("INFO:"):
+        match = re.fullmatch(
+            r"INFO:Device=([^|]+)\|Protocol=(\d+)"
+            r"\|Capabilities=([A-Z,]*)\|Boot=([0-9A-Fa-f]{8})",
+            line,
+        )
+        if not match:
+            raise ValueError(f"Unrecognized device info: {line}")
+        device, version, capabilities, boot_id = match.groups()
+        if not device:
+            raise ValueError(f"Missing device name: {line}")
+        return ProtocolMessage(
+            "INFO",
+            line,
+            data=device,
+            protocol_version=int(version),
+            capabilities=frozenset(filter(None, capabilities.split(","))),
+            boot_id=int(boot_id, 16),
+        )
+    if line.startswith("OK:"):
+        parts = line.split(":", 2)
+        if len(parts) < 2 or not parts[1]:
+            raise ValueError(f"Malformed command response: {line}")
+        return ProtocolMessage(
+            "OK", line, command=parts[1],
+            data=parts[2] if len(parts) == 3 else "",
+        )
+    if line.startswith("ERROR:"):
+        parts = line.split(":", 2)
+        if len(parts) < 2 or not parts[1]:
+            raise ValueError(f"Malformed command error: {line}")
+        return ProtocolMessage(
+            "ERROR", line, command=parts[1],
+            data=parts[2] if len(parts) == 3 else "",
+        )
+    if line.startswith("MODES:"):
+        return ProtocolMessage("MODES", line, data=line[6:])
+    raise ValueError(f"Unrecognized device message: {line}")
 
 
 def timer_start(direction: str, minutes: str, seconds: str) -> str:

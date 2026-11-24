@@ -32,6 +32,14 @@ For facilitator controls without typing commands, see the
 > output changes. This mitigation has not yet been uploaded or physically
 > tested; it does not establish the cause or guarantee clean output.
 
+> **Protocol-v2 verification status:** The event/revision protocol and
+> serialized command handling described below have not yet been compiled or
+> tested on the development Mac, nor exercised on the physical board. Build
+> and host tests are deferred to Linux. The ESP32-C3 is not connected over USB;
+> any firmware update and physical stress run must use OTA after confirming
+> board reachability and a recovery path. No USB serial-monitor evidence is
+> available for the current setup.
+
 ## Configuration and build
 
 From the repository root, copy [the configuration template](config/ble_config.example.h)
@@ -87,14 +95,17 @@ before connecting LEDs and power.
 
 Connect using a BLE UART client such as Bluefruit Connect and send
 newline-terminated text. Commands are case-insensitive. Responses are
-`OK:<command>:<data>`, `ERROR:<command>:<reason>`, or a documented status
-line. Bluefruit app compatibility still needs hardware testing.
+`OK:<command>:<data>`, `ERROR:<command>:<reason>`, PONG, INFO, STATUS,
+MODES, and asynchronous EVENT lines. Bluefruit app compatibility still needs
+hardware testing.
 
 For generic GATT clients, subscribe to notifications on the Nordic UART TX
 characteristic `6e400003-b5a3-f393-e0a9-e50e24dcca9e` and write commands to
 the RX characteristic `6e400002-b5a3-f393-e0a9-e50e24dcca9e`. RX supports
 both writes with and without response; TX is read/notify-only. Responses may
-arrive in multiple notifications and end with a newline.
+arrive fragmented across notifications, or multiple newline-delimited messages
+may arrive in one notification. The client must buffer by newline and classify
+each complete line independently.
 
 The Bluefruit NeoPixel and Controller tabs use their own packet protocols;
 this firmware does not implement those controls. Use the UART text interface.
@@ -123,9 +134,53 @@ RESET
 Color is six hexadecimal RGB digits; brightness is 0–255. `POWER:OFF`
 blanks the LEDs without stopping a running timer. `SYNC_TIME` takes seconds
 since the Unix epoch; it does not fetch the time from the phone automatically.
-`STATUS` includes display and timer state, configured counter direction and
-target, and the saved timer setting. `RESET` restores defaults and clears only
-the BLE settings namespace; it does not reboot the board.
+`INFO` advertises the protocol version, supported capabilities, and a
+per-boot identifier. `STATUS` is a complete authoritative snapshot including
+display/timer state, configured counter direction and target, saved timer
+setting, clock-set state, and diagnostic state. `RESET` restores defaults and
+clears only the BLE settings namespace; it does not reboot the board.
+
+### Protocol version 2 state events
+
+The Facilitator desktop requires protocol version 2 with `EVENT` and
+`REVISION` capabilities. Desktop and firmware must be upgraded together; a
+legacy device is reported as incompatible rather than silently falling back
+to polling.
+
+Example INFO:
+
+```text
+INFO:Device=BLE_7SEG_C3|Protocol=2|Capabilities=EVENT,REVISION|Boot=4A92C013
+```
+
+STATUS and EVENT carry the same complete state fields. EVENT is emitted only
+when meaningful authoritative state changes; the timer does not emit a BLE
+message every second. The desktop locally projects the running timer between
+state updates.
+
+```text
+STATUS:4A92C013:42|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:RUNNING:DOWN:05:00|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off
+EVENT:4A92C013:43|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:PAUSED:DOWN:04:52|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off
+```
+
+The unsigned 32-bit revision advances once per meaningful state transition
+within a boot. It is not persisted; the 32-bit boot identifier distinguishes
+restarts, and revision comparisons use wrap-safe ordering only within one boot.
+Timer progression alone does not advance the revision. Events cover timer
+configuration/lifecycle/completion/acknowledgement, mode, counter, display
+power/color/brightness, clock synchronization, and LED-test start/stop/expiry.
+STATUS reconciles missed or inconsistent events and establishes the baseline
+after subscribe/reconnect.
+
+The firmware frames incoming commands in the NimBLE callback but executes
+them from its main loop through a bounded queue. Replies and events are
+therefore sent from one owner context. The queue holds eight complete
+commands; overflow or an overlong command returns `ERROR:COMMAND:BUSY`.
+The Facilitator desktop likewise uses one outgoing worker; only one
+request/response transaction is in flight.
+Timeout does not prove a mutation failed: the desktop does not automatically
+replay it and instead reconciles with STATUS. A true BLE disconnect still
+requires manual reconnect.
 
 `DIAG:START` shows every digit segment, colon and decimal point as `88:8.8`
 in dim red for up to 30 seconds; `DIAG:STOP` ends it earlier. The test

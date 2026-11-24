@@ -4,14 +4,7 @@ from unittest.mock import patch
 
 from bleak.backends.device import BLEDevice
 
-from ble_transport import BleTransport, ConnectionLost, Device, DeviceError, RX_UUID
-
-
-STATUS = (
-    "INFO:Device=BLE_7SEG_C3|Mode=TIME|Color=FF00FF|Bright=150|Counter=0|"
-    "Power=on|TIMER:STOPPED:DOWN:00:00|CounterDirection=UP|"
-    "CounterTarget=9999|TimerSetting=DOWN:0"
-)
+from ble_transport import BleTransport, ConnectionLost, Device, RX_UUID
 
 
 class FakeClient:
@@ -21,9 +14,7 @@ class FakeClient:
         self.callback = None
         self.data = bytearray()
         self.commands = []
-        self.responses = {"PING": "PONG", "STATUS": STATUS}
         self.write_sizes = []
-        self.delay = 0
 
     async def connect(self):
         self.is_connected = True
@@ -39,17 +30,9 @@ class FakeClient:
         assert uuid == RX_UUID and response
         self.write_sizes.append(len(data))
         self.data.extend(data)
-        if not self.data.endswith(b"\n"):
-            return
-        command = self.data.decode().strip()
-        self.data.clear()
-        self.commands.append(command)
-        reply = self.responses.get(command)
-        if reply is not None:
-            await asyncio.sleep(self.delay)
-            encoded = (reply + "\n").encode()
-            for index in range(0, len(encoded), 7):
-                self.callback(None, bytearray(encoded[index:index + 7]))
+        if self.data.endswith(b"\n"):
+            self.commands.append(self.data.decode("ascii").strip())
+            self.data.clear()
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
@@ -65,59 +48,45 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.transport.disconnect()
 
-    async def test_fragmented_status_and_serialized_commands(self):
-        self.client.delay = 0.01
-        first, second = await asyncio.gather(
-            self.transport.request("STATUS"), self.transport.request("PING")
-        )
-        self.assertEqual(first, STATUS)
-        self.assertEqual(second, "PONG")
-        self.assertEqual(self.client.commands, ["STATUS", "PING"])
-
-    async def test_long_command_is_sent_in_ordered_chunks(self):
-        command = "SYNC_TIME:1700000000"
-        self.client.responses[command] = "OK:SYNC_TIME:1700000000"
-        await self.transport.request(command)
-        self.assertEqual(self.client.commands, [command])
+    async def test_send_uses_ordered_gatt_chunks(self):
+        await self.transport.send("SYNC_TIME:1700000000")
+        self.assertEqual(self.client.commands, ["SYNC_TIME:1700000000"])
         self.assertEqual(self.client.write_sizes, [20, 1])
 
-    async def test_device_error_is_reported_without_disconnect(self):
-        self.client.responses["TIMER:PAUSE"] = "ERROR:TIMER:Not running"
-        with self.assertRaisesRegex(DeviceError, "Not running"):
-            await self.transport.request("TIMER:PAUSE")
-        self.assertTrue(self.transport.connected)
-        self.assertEqual(await self.transport.request("PING"), "PONG")
+    async def test_fragmented_and_multiple_newline_messages_are_buffered(self):
+        self.client.callback(None, bytearray(b"EVENT:1"))
+        self.client.callback(None, bytearray(b"\nOK:POWER:off\nSTATUS:2\n"))
+        self.assertEqual(await self.transport.next_message(), "EVENT:1")
+        self.assertEqual(await self.transport.next_message(), "OK:POWER:off")
+        self.assertEqual(await self.transport.next_message(), "STATUS:2")
 
-    async def test_timeout_disconnects_to_prevent_stale_response(self):
-        with self.assertRaisesRegex(ConnectionLost, "outcome is unknown"):
-            await self.transport.request("COUNTER:NEXT", timeout=0.01)
+    async def test_invalid_utf8_and_oversized_buffer_are_reported(self):
+        self.client.callback(None, bytearray(b"\xff\n"))
+        with self.assertRaisesRegex(ValueError, "UTF-8"):
+            await self.transport.next_message()
+
+        self.client.callback(None, bytearray(b"x" * 1025))
+        with self.assertRaisesRegex(ValueError, "too long"):
+            await self.transport.next_message()
+
+    async def test_remote_disconnect_is_reported_and_clears_connection(self):
+        self.client.is_connected = False
+        self.client.disconnected_callback(self.client)
+        with self.assertRaisesRegex(ConnectionLost, "connection lost"):
+            await self.transport.next_message()
         self.assertFalse(self.transport.connected)
-        with self.assertRaises(ConnectionLost):
-            await self.transport.request("PING")
+        self.assertEqual(self.disconnect_messages, ["Bluetooth connection lost."])
 
-    async def test_cancelled_request_disconnects_to_prevent_stale_response(self):
-        task = asyncio.create_task(self.transport.request("COUNTER:NEXT"))
+    async def test_cancelled_write_lock_does_not_create_response_owner(self):
+        await self.transport._write_lock.acquire()
+        task = asyncio.create_task(self.transport.send("POWER:OFF"))
         await asyncio.sleep(0)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        self.assertFalse(self.transport.connected)
-
-    async def test_unexpected_and_unsolicited_responses_disconnect(self):
-        self.client.responses["PING"] = "OK:OTHER:wrong"
-        with self.assertRaisesRegex(ConnectionLost, "Unexpected"):
-            await self.transport.request("PING")
-        self.assertFalse(self.transport.connected)
-
-    async def test_remote_disconnect_fails_pending_request(self):
-        task = asyncio.create_task(self.transport.request("COUNTER:NEXT"))
-        await asyncio.sleep(0)
-        self.client.is_connected = False
-        self.client.disconnected_callback(self.client)
-        with self.assertRaisesRegex(ConnectionLost, "connection lost"):
-            await task
-        self.assertFalse(self.transport.connected)
-        self.assertEqual(self.disconnect_messages, ["Bluetooth connection lost."])
+        self.transport._write_lock.release()
+        self.assertEqual(self.client.commands, [])
+        self.assertTrue(self.transport.connected)
 
 
 if __name__ == "__main__":

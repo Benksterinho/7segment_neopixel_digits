@@ -2,7 +2,7 @@
 #include <Arduino.h>
 #include <cstdio>
 
-TimerManager::TimerManager() { init(); }
+TimerManager::TimerManager() : _generation(0) { init(); }
 
 void TimerManager::init() {
     _state = TIMER_STOPPED;
@@ -21,6 +21,7 @@ bool TimerManager::start(timer_direction_t direction, uint32_t seconds) {
     _elapsed_ms = 0;
     _started_ms = millis();
     _state = TIMER_RUNNING;
+    ++_generation;
     return true;
 }
 
@@ -34,6 +35,7 @@ bool TimerManager::update() {
     if (_state != TIMER_RUNNING || elapsed_ms() < _limit_ms) return false;
     _elapsed_ms = _limit_ms;
     _state = TIMER_FINISHED;
+    ++_generation;
     return true;
 }
 
@@ -42,6 +44,7 @@ bool TimerManager::pause() {
     if (update()) return false;
     _elapsed_ms = elapsed_ms();
     _state = TIMER_PAUSED;
+    ++_generation;
     return true;
 }
 
@@ -49,10 +52,16 @@ bool TimerManager::resume() {
     if (_state != TIMER_PAUSED) return false;
     _started_ms = millis();
     _state = TIMER_RUNNING;
+    ++_generation;
     return true;
 }
 
-void TimerManager::stop() { init(); }
+void TimerManager::stop() {
+    const bool changed = _state != TIMER_STOPPED || _elapsed_ms != 0 ||
+                         _limit_ms != 0 || _direction != TIMER_DOWN;
+    init();
+    if (changed) ++_generation;
+}
 
 timer_state_t TimerManager::get_state() const { return _state; }
 timer_direction_t TimerManager::get_direction() const { return _direction; }
@@ -62,6 +71,8 @@ uint32_t TimerManager::get_seconds() const {
     if (_direction == TIMER_UP) return elapsed / 1000UL;
     return (_limit_ms - elapsed + 999UL) / 1000UL;
 }
+
+uint32_t TimerManager::get_generation() const { return _generation; }
 
 void TimerManager::get_time_string(char* buffer, size_t size) const {
     if (!buffer || size == 0) return;

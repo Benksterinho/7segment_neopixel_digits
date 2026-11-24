@@ -21,6 +21,7 @@ public:
     timer_state_t get_state() const;
     timer_direction_t get_direction() const;
     uint32_t get_seconds() const;
+    uint32_t get_generation() const;
     void get_time_string(char* buffer, size_t size) const;
     void get_status_string(char* buffer, size_t size) const;
 
@@ -31,6 +32,7 @@ private:
     uint32_t _limit_ms;
     uint32_t _elapsed_ms;
     uint32_t _started_ms;
+    uint32_t _generation;
 };
 
 #endif

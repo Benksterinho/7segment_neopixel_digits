@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <atomic>
+#include <mutex>
 
 // Forward declarations
 class DisplayController;
@@ -45,6 +47,9 @@ public:
      * Check if device is currently connected
      */
     bool is_connected() const;
+    uint32_t boot_id() const;
+    uint32_t state_revision() const;
+    uint32_t advance_state_revision();
 
     /**
      * Send message to connected client
@@ -70,7 +75,7 @@ public:
 
 private:
     bool _initialized;
-    bool _connected;
+    std::atomic<bool> _connected;
 
     class ServerCallbacks;
     class RxCallbacks;
@@ -82,10 +87,22 @@ private:
     char _line[192];
     size_t _line_length;
     bool _line_overflow;
+    static constexpr size_t COMMAND_QUEUE_SIZE = 8;
+    char _commands[COMMAND_QUEUE_SIZE][192];
+    size_t _command_head;
+    size_t _command_tail;
+    size_t _command_count;
+    uint32_t _rejected_command_count;
+    std::mutex _command_mutex;
+    uint32_t _boot_id;
+    uint32_t _state_revision;
 
     static void _on_connect();
     static void _on_disconnect();
     static void _on_rx_written(const uint8_t* value, size_t length);
+    bool _enqueue_command(const char* command);
+    bool _dequeue_command(char* command, size_t size);
+    bool _dequeue_rejected_command();
 };
 
 #endif // BLE_MANAGER_H

@@ -1,34 +1,47 @@
 """Local browser interface for the BLE facilitator display."""
 
 import asyncio
+from collections.abc import Callable
+import logging
 import time
 
 from nicegui import ui
 
-from ble_transport import BleTransport, DeviceError
+from ble_transport import BleTransport, ConnectionLost, DeviceError
+from command_queue import CommandTimeout, CommandWorker, ProtocolIncompatible
+from device_state import DeviceState
 from protocol import Status, brightness_command, brightness_percent, color_command, counter_start
-from protocol import parse_status, timer_start
+from protocol import ProtocolMessage, timer_start
 
 
-STATUS_POLL_INTERVAL = 2.0
-STATUS_STALE_AFTER = 4.0
+STATUS_POLL_INTERVAL = 20.0
+STATUS_STALE_AFTER = 45.0
 
 
 class Facilitator:
     def __init__(self) -> None:
+        self.log = logging.getLogger(__name__)
         self.transport = BleTransport(self.disconnected)
+        self.worker: CommandWorker | None = None
         self.devices = []
-        self.status: Status | None = None
-        self.status_received_at: float | None = None
-        self.timer_anchor_at: float | None = None
+        self.state = DeviceState()
         self.busy = False
-        self.poll_finished: asyncio.Future[bool] | None = None
-        self.power_pending = False
+        self.pending_commands = 0
+        self.pending_power: bool | None = None
+        self.connected_label = "Connected"
         self.controls = []
         self.build()
         ui.context.client.on_delete(self.close)
         ui.timer(STATUS_POLL_INTERVAL, self.poll, immediate=False)
         ui.timer(0.25, self.update_preview, immediate=False)
+
+    @property
+    def status(self) -> Status | None:
+        return self.state.status
+
+    @property
+    def status_received_at(self) -> float | None:
+        return self.state.received_at
 
     def build(self) -> None:
         ui.add_head_html("""
@@ -496,43 +509,13 @@ class Facilitator:
         self.diagnostics_tab.set_visibility(enabled)
 
     async def toggle_power(self) -> None:
-        poll_finished = self.poll_finished
-        if (
-            self.power_pending
-            or (self.busy and poll_finished is None)
-            or not self.transport.connected
-            or self.status is None
-        ):
+        if self.status is None:
             return
-        self.power_pending = True
-        self.update_controls()
-        try:
-            if poll_finished is not None and not await asyncio.shield(poll_finished):
-                if self.status is not None:
-                    self.message.set_text("Could not update power: status poll was interrupted.")
-                return
-            if not self.transport.connected or self.status is None:
-                return
-            if self.busy:
-                self.message.set_text("Could not update power: device is busy.")
-                return
-            await self.command("POWER:OFF" if self.status.power else "POWER:ON")
-        finally:
-            self.power_pending = False
-            self.update_controls()
-
-    @staticmethod
-    def timer_seconds(status: Status, elapsed: int) -> int:
-        minutes, seconds = map(int, status.timer_time.split(":"))
-        reported = minutes * 60 + seconds
-        if status.timer_direction == "DOWN":
-            return max(0, reported - elapsed)
-        limit = (
-            status.timer_setting_seconds
-            if status.timer_setting_direction == "UP"
-            and status.timer_setting_seconds > 0 else 5999
-        )
-        return min(max(reported, limit), reported + elapsed)
+        current = self.pending_power
+        if current is None:
+            current = self.status.power
+        self.pending_power = not current
+        await self.command("POWER:ON" if self.pending_power else "POWER:OFF")
 
     def update_preview(self) -> None:
         status = self.status
@@ -550,14 +533,13 @@ class Facilitator:
                 status.timer_state == "RUNNING"
                 and self.transport.connected
                 and self.status_received_at is not None
-                and self.timer_anchor_at is not None
             ):
                 now = time.monotonic()
                 age = max(0.0, now - self.status_received_at)
-                through = min(now, self.status_received_at + STATUS_STALE_AFTER)
-                elapsed = int(max(0.0, through - self.timer_anchor_at))
-                displayed = self.timer_seconds(status, elapsed)
-                value = f"{displayed // 60:02d}:{displayed % 60:02d}"
+                if age < STATUS_STALE_AFTER and not self.state.degraded:
+                    displayed = self.state.projected_timer_seconds(now)
+                    if displayed is not None:
+                        value = f"{displayed // 60:02d}:{displayed % 60:02d}"
                 if age >= STATUS_STALE_AFTER:
                     label += " · STATUS STALE"
         elif status.mode == "COUNTER":
@@ -569,12 +551,28 @@ class Facilitator:
         else:
             value = "----"
             label = "DISPLAY · OFF"
+        if self.status_received_at is not None:
+            if time.monotonic() - self.status_received_at >= STATUS_STALE_AFTER:
+                label += " · STATE STALE"
+        if self.state.degraded:
+            label += " · STATE UNCERTAIN"
         self.preview_value.set_text(value)
         self.preview_label.set_text(label)
 
     def update_controls(self) -> None:
         connected = self.transport.connected
-        power_known = connected and self.status is not None
+        synchronized = connected and self.status is not None and not self.state.synchronizing
+        if connected and not self.busy:
+            if self.state.synchronizing:
+                self.set_connection("Synchronizing…", "pending")
+            elif self.pending_commands:
+                self.set_connection(
+                    f"{self.connected_label} · {self.pending_commands} pending",
+                    "pending",
+                )
+            else:
+                self.set_connection(self.connected_label, "connected")
+        power_known = synchronized
         if connected and self.status is not None:
             state = "on" if self.status.power else "off"
             power_label = "Turn display off" if self.status.power else "Turn display on"
@@ -584,14 +582,14 @@ class Facilitator:
         self.power_button.classes(replace=f"power-button power-{state}")
         self.power_button.props(f'aria-label="{power_label}"')
         self.power_tooltip.set_text(power_label)
-        self.power_button.set_enabled(power_known and not self.busy and not self.power_pending)
+        self.power_button.set_enabled(power_known and not self.busy)
         for control in self.controls:
-            control.set_enabled(connected and not self.busy and self.status is not None)
+            control.set_enabled(synchronized and not self.busy)
         for control in (
             self.timer_direction, self.minutes, self.seconds, self.counter_direction,
             self.endpoint, self.color, self.brightness,
         ):
-            control.set_enabled(connected and not self.busy and self.status is not None)
+            control.set_enabled(synchronized and not self.busy)
         self.scan_button.set_enabled(not connected and not self.busy)
         self.device_select.set_enabled(not connected and not self.busy)
         self.connect_button.set_enabled(
@@ -603,9 +601,8 @@ class Facilitator:
         self.message.set_text(str(error) or type(error).__name__)
 
     def clear_status(self) -> None:
-        self.status = None
-        self.status_received_at = None
-        self.timer_anchor_at = None
+        self.state.disconnect()
+        self.pending_power = None
         self.summary.set_text("Connect to a display to see its status.")
         self.timer_status.set_text("Not connected")
         self.counter_status.set_text("Not connected")
@@ -613,7 +610,22 @@ class Facilitator:
         self.update_preview()
 
     def disconnected(self, message: str) -> None:
+        worker = self.worker
+        snapshot = self.state.snapshot
+        self.log.warning(
+            "ble_disconnect at=%.6f reason=%s %s queue_depth=%d revision=%s last_rx=%s",
+            time.monotonic(),
+            message,
+            worker.diagnostic_context if worker else "session=- operation=- command=-",
+            worker.queue_depth if worker else 0,
+            snapshot.revision if snapshot else "-",
+            self.state.last_communication_at,
+        )
+        self.worker = None
+        if worker is not None:
+            asyncio.create_task(worker.stop())
         self.clear_status()
+        self.connected_label = "Disconnected"
         self.set_connection("Disconnected", "disconnected")
         self.message.set_text(message)
         self.update_controls()
@@ -654,14 +666,35 @@ class Facilitator:
         try:
             device = self.devices[int(self.device_select.value)]
             await self.transport.connect(device)
-            await self.transport.request("PING")
+            self.state.begin_connection()
+            self.set_connection("Synchronizing…", "pending")
+            self.worker = CommandWorker(
+                self.transport, self.handle_message, self.handle_worker_error
+            )
+            self.worker.start()
+            await self.worker.execute("PING", priority=0)
+            info = await self.worker.execute("INFO", priority=0)
+            if (
+                info.protocol_version != 2
+                or not {"EVENT", "REVISION"}.issubset(info.capabilities)
+            ):
+                raise ProtocolIncompatible(
+                    "This display firmware is incompatible. Install protocol v2 firmware."
+                )
             await self.refresh()
+            if self.status is None:
+                raise ConnectionLost("Device synchronization did not provide STATUS.")
             self.color.set_value(f"#{self.status.color}")
             self.brightness.set_value(brightness_percent(self.status.brightness))
             self.update_color_hex()
             self.update_brightness_label()
-            self.set_connection(f"Connected: {device.label}", "connected")
+            self.connected_label = f"Connected: {device.label}"
+            self.set_connection(self.connected_label, "connected")
         except Exception as error:
+            worker = self.worker
+            self.worker = None
+            if worker is not None:
+                await worker.stop()
             await self.transport.disconnect()
             self.clear_status()
             self.set_connection("Connection failed", "error")
@@ -676,8 +709,13 @@ class Facilitator:
         self.busy = True
         self.update_controls()
         try:
+            worker = self.worker
+            self.worker = None
+            if worker is not None:
+                await worker.stop()
             await self.transport.disconnect()
             self.clear_status()
+            self.connected_label = "Disconnected"
             self.set_connection("Disconnected", "disconnected")
             self.message.set_text("")
         except Exception as error:
@@ -687,32 +725,59 @@ class Facilitator:
             self.update_controls()
 
     async def close(self) -> None:
+        worker = self.worker
+        self.worker = None
+        if worker is not None:
+            await worker.stop()
         await self.transport.disconnect()
 
-    async def refresh(self) -> None:
-        status = parse_status(await self.transport.request("STATUS"))
-        now = time.monotonic()
-        previous = self.status
-        anchor = self.timer_anchor_at
-        received = self.status_received_at
-        self.timer_anchor_at = now
-        if (
-            previous is not None
-            and anchor is not None
-            and received is not None
-            and 0 <= now - received < STATUS_STALE_AFTER
-            and previous.mode == status.mode == "TIMER"
-            and previous.timer_state == status.timer_state == "RUNNING"
-            and previous.timer_direction == status.timer_direction
-            and previous.timer_setting_direction == status.timer_setting_direction
-            and previous.timer_setting_seconds == status.timer_setting_seconds
+    async def refresh(self) -> Status:
+        worker = self.worker
+        if worker is None:
+            raise ConnectionLost("Device is not synchronized.")
+        await worker.execute("STATUS", priority=0)
+        status = self.status
+        if status is None:
+            raise ConnectionLost("Device did not provide a usable STATUS snapshot.")
+        self.render_status(status)
+        return status
+
+    def handle_message(self, message: ProtocolMessage) -> None:
+        self.state.communication_succeeded()
+        if message.snapshot is not None:
+            accepted = self.state.accept_snapshot(
+                message.snapshot, message.kind, time.monotonic()
+            )
+            self.log.info(
+                "ble_state kind=%s boot=%08X revision=%d accepted=%s degraded=%s",
+                message.kind,
+                message.snapshot.boot_id,
+                message.snapshot.revision,
+                accepted,
+                self.state.degraded,
+            )
+            if accepted:
+                self.render_status(message.snapshot.status)
+                if (
+                    self.pending_power is not None
+                    and self.pending_power == message.snapshot.status.power
+                ):
+                    self.pending_power = None
+            if self.state.reconciliation_required and self.worker is not None:
+                self.worker.request_reconciliation()
+        elif (
+            message.kind == "OK"
+            and message.command == "POWER"
+            and self.status is not None
+            and self.pending_power is not None
         ):
-            elapsed = int(max(0.0, now - anchor))
-            if self.timer_seconds(previous, elapsed) == self.timer_seconds(status, 0):
-                self.timer_anchor_at = anchor + elapsed
-        self.status = status
-        self.status_received_at = now
+            expected = message.data.lower() == "on"
+            if self.status.power == expected:
+                self.pending_power = None
         self.update_preview()
+        self.update_controls()
+
+    def render_status(self, status: Status) -> None:
         self.summary.set_text(
             f"Mode: {status.mode} · Power: {'on' if status.power else 'off'}"
         )
@@ -727,65 +792,77 @@ class Facilitator:
             f"Color: #{status.color} · Brightness: {brightness_percent(status.brightness)}%"
         )
 
-    async def poll(self) -> None:
-        if not self.transport.connected or self.busy or self.power_pending:
-            return
-        self.busy = True
-        poll_finished = asyncio.get_running_loop().create_future()
-        self.poll_finished = poll_finished
-        succeeded = False
-        try:
-            await self.refresh()
-            succeeded = True
-        except Exception as error:
-            self.status = None
-            self.update_preview()
-            if not self.transport.connected:
-                self.clear_status()
-                self.set_connection("Disconnected", "disconnected")
+    def handle_worker_error(self, error: Exception) -> None:
+        self.log.warning(
+            "ble_worker_error at=%.6f type=%s message=%s %s queue_depth=%d revision=%s",
+            time.monotonic(),
+            type(error).__name__,
+            error,
+            self.worker.diagnostic_context if self.worker else "session=- operation=- command=-",
+            self.worker.queue_depth if self.worker else 0,
+            self.state.snapshot.revision if self.state.snapshot else "-",
+        )
+        if isinstance(error, CommandTimeout):
+            self.state.degraded = True
+            self.state.error = str(error)
+            self.state.reconciliation_required = True
+        elif isinstance(error, ValueError):
+            self.state.degraded = True
+            self.state.error = str(error)
+            self.state.reconciliation_required = True
+        if not isinstance(error, DeviceError):
             self.set_error(error)
-        finally:
-            self.busy = False
-            self.poll_finished = None
-            poll_finished.set_result(succeeded)
-            self.update_controls()
+        self.update_preview()
+        self.update_controls()
 
-    async def command(self, command: str) -> None:
-        if self.busy or not self.transport.connected or self.status is None:
+    async def poll(self) -> None:
+        worker = self.worker
+        if (
+            worker is None
+            or not self.transport.connected
+            or self.busy
+            or not worker.idle
+        ):
             return
-        self.busy = True
+        worker.request_reconciliation()
+
+    async def command(self, command: str | Callable[[], str]) -> None:
+        worker = self.worker
+        if (
+            self.busy
+            or worker is None
+            or not self.transport.connected
+            or self.status is None
+            or self.state.synchronizing
+        ):
+            return
+        if callable(command):
+            command = command()
+        self.pending_commands += 1
         self.message.set_text("")
         self.update_controls()
-        sent = False
         try:
-            await self.transport.request(command)
-            sent = True
-            await self.refresh()
+            await worker.execute(command)
         except Exception as error:
-            if sent:
-                self.status = None
-                self.update_preview()
-                self.message.set_text(
-                    f"Command accepted, but status refresh failed: {error}"
-                )
-            else:
-                self.set_error(error)
             if not self.transport.connected:
                 self.clear_status()
                 self.set_connection("Disconnected", "disconnected")
             elif isinstance(error, DeviceError):
-                await self.refresh_after_error()
+                worker.request_reconciliation()
+            elif isinstance(error, CommandTimeout):
+                self.state.degraded = True
+                self.state.error = str(error)
+            if command.startswith("POWER:"):
+                self.pending_power = None
+            self.set_error(error)
         finally:
-            self.busy = False
+            self.pending_commands = max(0, self.pending_commands - 1)
             self.update_controls()
 
     async def refresh_after_error(self) -> None:
-        try:
-            await self.refresh()
-        except Exception as error:
-            self.status = None
-            self.update_preview()
-            self.message.set_text(f"Could not refresh device status: {error}")
+        worker = self.worker
+        if worker is not None:
+            worker.request_reconciliation()
 
     @staticmethod
     def whole_number(value: float | None) -> str:

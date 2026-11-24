@@ -28,6 +28,7 @@ public:
      * Returns: true = command handled, false = unknown/error
      */
     bool process_command(const char* line);
+    void publish_state_event();
     timer_direction_t timer_direction() const;
     uint32_t timer_seconds() const;
     bool restore_timer_settings(timer_direction_t direction, uint32_t seconds);
@@ -71,6 +72,7 @@ private:
 
     // Helper to send device info
     void _send_info_string();
+    void _send_snapshot(const char* message_type);
 };
 
 #endif // COMMAND_HANDLER_H

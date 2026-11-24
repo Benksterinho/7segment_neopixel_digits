@@ -56,10 +56,15 @@ and macOS have connected to the ESP32-C3 using Bleak.
    persist changes to display settings. Other control commands end the test.
    Look for unlit pixels or incorrect positions; this is not an electrical
    safety check or an individual pixel walk.
-6. Device-reported status refreshes periodically. If an error is shown, read
-   it before retrying. A response timeout or unexpected response disconnects
-   to prevent mixing old responses with new commands; the timed-out command
-   may already have taken effect. Scan and reconnect to inspect the state.
+6. After connecting, the app checks firmware protocol capabilities and reads a
+   complete state snapshot before enabling controls. State-change notifications
+   update the interface; STATUS is used for reconnect, recovery, and a
+   low-frequency integrity check. Timer animation is projected locally between
+   device updates. UI commands and STATUS reads use one serialized worker.
+   If an error is shown, read it before retrying. A timeout does not prove a
+   command failed; the app reconciles state and never blindly replays a
+   mutating command. If the BLE link is lost, scan and reconnect to inspect the
+   state.
 
 Only one BLE client may be able to connect at a time; disconnect other BLE
 apps and other facilitator browser tabs before connecting. For physical use, follow the
@@ -93,6 +98,14 @@ Run the mock tests from the repository root:
 ```sh
 PYTHONPATH=desktop .venv/bin/python -m unittest discover -s desktop/tests -v
 ```
+
+The event/revision protocol requires matching protocol-v2 desktop and BLE
+firmware. The desktop reports incompatible legacy firmware rather than
+silently switching back to polling. On the current development machine,
+macOS compilation and tests have not been verified; build and test validation
+is deferred to Linux. The ESP32-C3 is not connected over USB, so firmware
+deployment and physical stress validation are OTA-only and must be performed
+from Linux after confirming OTA reachability and a recovery path.
 
 The ESP32-C3 has been reached over Linux and macOS BLE and updated over Wi-Fi
 OTA. macOS testing confirmed scanning, BLE connection, all facilitator app

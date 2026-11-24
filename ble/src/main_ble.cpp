@@ -29,6 +29,37 @@ static SavedDisplayState g_saved_state;
 static uint32_t g_state_changed_ms;
 static bool g_state_dirty = false;
 
+struct StateMarker {
+    uint32_t display_generation;
+    uint32_t timer_generation;
+    uint32_t timer_seconds;
+    timer_direction_t timer_direction;
+    bool clock_set;
+    bool diagnostic;
+};
+
+static StateMarker g_last_state_marker;
+
+static StateMarker read_state_marker() {
+    TimerManager* timer = g_display_controller->get_timer_manager();
+    return {
+        g_display_controller->get_state_generation(),
+        timer->get_generation(),
+        g_command_handler->timer_seconds(),
+        g_command_handler->timer_direction(),
+        g_display_controller->is_clock_set(),
+        g_display_controller->is_led_test_active(),
+    };
+}
+
+static bool same_state_marker(const StateMarker& a, const StateMarker& b) {
+    return a.display_generation == b.display_generation &&
+           a.timer_generation == b.timer_generation &&
+           a.timer_seconds == b.timer_seconds &&
+           a.timer_direction == b.timer_direction &&
+           a.clock_set == b.clock_set && a.diagnostic == b.diagnostic;
+}
+
 static SavedDisplayState read_display_state() {
     SavedDisplayState state;
     state.mode = g_display_controller->get_mode();
@@ -148,6 +179,7 @@ void setup() {
             delay(1000);  // Halt
         }
     }
+    g_last_state_marker = read_state_marker();
 
     if (WIFI_SSID[0] != '\0') {
         WiFi.mode(WIFI_STA);
@@ -194,6 +226,11 @@ void loop() {
     // Update display (render current mode)
     if (g_display_controller) {
         g_display_controller->update();
+        const StateMarker marker = read_state_marker();
+        if (!same_state_marker(marker, g_last_state_marker)) {
+            g_command_handler->publish_state_event();
+            g_last_state_marker = marker;
+        }
         persist_display_state();
     }
 

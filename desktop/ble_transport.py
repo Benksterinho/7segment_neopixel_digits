@@ -1,4 +1,4 @@
-"""Serialized Nordic UART requests over BLE."""
+"""Nordic UART connection and newline-framed BLE byte transport."""
 
 import asyncio
 from collections.abc import Callable
@@ -32,10 +32,9 @@ class BleTransport:
     def __init__(self, on_disconnect: Callable[[str], None]) -> None:
         self._on_disconnect = on_disconnect
         self._client = None
-        self._pending = None
         self._buffer = bytearray()
-        self._protocol_error = None
-        self._lock = asyncio.Lock()
+        self._messages: asyncio.Queue[str | Exception] = asyncio.Queue()
+        self._write_lock = asyncio.Lock()
         self._closing = False
 
     @property
@@ -100,8 +99,9 @@ class BleTransport:
         self._client = client
         try:
             await client.connect()
-            self._protocol_error = None
             self._buffer.clear()
+            while not self._messages.empty():
+                self._messages.get_nowait()
             await client.start_notify(TX_UUID, self._notification)
         except Exception:
             self._closing = True
@@ -118,30 +118,44 @@ class BleTransport:
             return
         self._client = None
         self._buffer.clear()
-        if self._pending is not None and not self._pending.done():
-            self._pending.set_exception(ConnectionLost("Bluetooth connection lost."))
+        self._messages.put_nowait(ConnectionLost("Bluetooth connection lost."))
         if not self._closing:
             self._on_disconnect("Bluetooth connection lost.")
 
     def _notification(self, _sender: object, data: bytearray) -> None:
         self._buffer.extend(data)
         if len(self._buffer) > 1024:
-            self._protocol_error = "Device response is too long."
-            if self._pending is not None and not self._pending.done():
-                self._pending.set_exception(ConnectionLost(self._protocol_error))
+            self._buffer.clear()
+            self._messages.put_nowait(ValueError("Device message is too long."))
             return
         while b"\n" in self._buffer:
             line, _, rest = self._buffer.partition(b"\n")
             self._buffer[:] = rest
-            if self._pending is not None and not self._pending.done():
-                try:
-                    self._pending.set_result(line.decode("utf-8").rstrip("\r"))
-                except UnicodeDecodeError:
-                    self._pending.set_exception(
-                        ConnectionLost("Device sent invalid UTF-8.")
-                    )
-            else:
-                self._protocol_error = "Unexpected device response; reconnect."
+            try:
+                self._messages.put_nowait(line.decode("utf-8").rstrip("\r"))
+            except UnicodeDecodeError as error:
+                self._messages.put_nowait(
+                    ValueError(f"Device sent invalid UTF-8: {error}")
+                )
+
+    async def send(self, command: str) -> None:
+        if not command or "\n" in command or "\r" in command:
+            raise ValueError("Invalid UART command.")
+        payload = (command + "\n").encode("ascii")
+        async with self._write_lock:
+            client = self._client
+            if client is None or not client.is_connected:
+                raise ConnectionLost("Not connected.")
+            for start in range(0, len(payload), 20):
+                await client.write_gatt_char(
+                    RX_UUID, payload[start:start + 20], response=True
+                )
+
+    async def next_message(self) -> str:
+        message = await self._messages.get()
+        if isinstance(message, Exception):
+            raise message
+        return message
 
     async def disconnect(self) -> None:
         client = self._client
@@ -152,55 +166,5 @@ class BleTransport:
         finally:
             self._client = None
             self._buffer.clear()
-            if self._pending is not None and not self._pending.done():
-                self._pending.set_exception(ConnectionLost("Disconnected."))
+            self._messages.put_nowait(ConnectionLost("Disconnected."))
             self._closing = False
-
-    async def request(self, command: str, timeout: float = 5) -> str:
-        if not command or "\n" in command or "\r" in command:
-            raise ValueError("Invalid UART command.")
-        payload = (command + "\n").encode("ascii")
-        async with self._lock:
-            client = self._client
-            if client is None or not client.is_connected:
-                raise ConnectionLost("Not connected.")
-            if self._buffer or self._protocol_error:
-                await self.disconnect()
-                raise ConnectionLost("Unexpected device response; reconnect.")
-            self._pending = asyncio.get_running_loop().create_future()
-            try:
-                for start in range(0, len(payload), 20):
-                    await client.write_gatt_char(
-                        RX_UUID, payload[start:start + 20], response=True
-                    )
-                line = await asyncio.wait_for(self._pending, timeout)
-                name = command.split(":", 1)[0]
-                if line.startswith(f"ERROR:{name}:"):
-                    raise DeviceError(line.split(":", 2)[2])
-                expected = (
-                    line == "PONG" if command == "PING"
-                    else line.startswith("INFO:Device=") if command == "STATUS"
-                    else line.startswith(f"OK:{name}:")
-                )
-                if not expected or self._buffer or self._protocol_error:
-                    raise ConnectionLost("Unexpected device response; reconnect.")
-                return line
-            except DeviceError:
-                raise
-            except TimeoutError as error:
-                await self.disconnect()
-                raise ConnectionLost(
-                    "Device response timed out; command outcome is unknown. Reconnect."
-                ) from error
-            except asyncio.CancelledError:
-                if not self._pending.done():
-                    self._pending.cancel()
-                await self.disconnect()
-                raise
-            except Exception:
-                if not self._pending.done():
-                    self._pending.cancel()
-                await self.disconnect()
-                raise
-            finally:
-                self._pending = None

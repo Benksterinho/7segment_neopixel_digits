@@ -12,8 +12,13 @@ static uint32_t now_ms;
 uint32_t millis() { return now_ms; }
 
 static std::string response;
+static uint32_t fake_revision;
 BLEManager::BLEManager() {}
 BLEManager::~BLEManager() {}
+bool BLEManager::is_connected() const { return true; }
+uint32_t BLEManager::boot_id() const { return 0x4A92C013; }
+uint32_t BLEManager::state_revision() const { return fake_revision; }
+uint32_t BLEManager::advance_state_revision() { return ++fake_revision; }
 int BLEManager::send_message(const char* message) {
   response += message;
   return static_cast<int>(response.size());
@@ -39,6 +44,19 @@ int main() {
   assert(!commands.process_command("BRIGHT:256"));
   assert(!commands.process_command("COLOR:FF00AAZ"));
   assert(!commands.process_command("SYNC_TIME:123abc"));
+
+  response.clear();
+  assert(commands.process_command("INFO"));
+  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION|Boot=4A92C013\n") !=
+         std::string::npos);
+  response.clear();
+  assert(commands.process_command("STATUS"));
+  assert(response.find("STATUS:4A92C013:0|Device=") == 0);
+  assert(response.find("|Clock=") != std::string::npos);
+  assert(response.find("|Diagnostic=off\n") != std::string::npos);
+  response.clear();
+  commands.publish_state_event();
+  assert(response.find("EVENT:4A92C013:1|Device=") == 0);
 
   response.clear();
   assert(commands.process_command("DIAG:START"));

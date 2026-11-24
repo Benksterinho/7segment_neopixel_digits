@@ -106,6 +106,12 @@ bool CommandHandler::process_command(const char* line) {
   }
 }
 
+void CommandHandler::publish_state_event() {
+  if (!_ble) return;
+  _ble->advance_state_revision();
+  if (_ble->is_connected()) _send_snapshot("EVENT");
+}
+
 bool CommandHandler::_handle_diagnostic(const char* data) {
   if (strcmp(data, "STOP") == 0) {
     _display->stop_led_test();
@@ -291,16 +297,7 @@ bool CommandHandler::_handle_modes(const char*) {
 }
 
 bool CommandHandler::_handle_status(const char*) {
-  char display[128];
-  char timer[48];
-  char response[256];
-  _display->get_status_string(display, sizeof(display));
-  _display->get_timer_manager()->get_status_string(timer, sizeof(timer));
-  snprintf(response, sizeof(response), "%s|%s|CounterDirection=%s|CounterTarget=%u|TimerSetting=%s:%lu",
-           display, timer, _display->counter_counts_up() ? "UP" : "DOWN",
-           _display->counter_target(), _timer_direction == TIMER_UP ? "UP" : "DOWN",
-           static_cast<unsigned long>(_timer_seconds));
-  respond(response);
+  _send_snapshot("STATUS");
   return true;
 }
 
@@ -349,9 +346,35 @@ bool CommandHandler::_handle_ping(const char*) {
 }
 
 void CommandHandler::_send_info_string() {
-  char buffer[256];
-  _display->get_status_string(buffer, sizeof(buffer));
-  respond(buffer);
+  char response[128];
+  snprintf(response, sizeof(response),
+           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION|Boot=%08lX",
+           BLE_DEVICE_NAME, static_cast<unsigned long>(_ble->boot_id()));
+  respond(response);
+}
+
+void CommandHandler::_send_snapshot(const char* message_type) {
+  char display[128];
+  char timer[48];
+  char body[320];
+  char response[384];
+  _display->get_status_string(display, sizeof(display));
+  _display->get_timer_manager()->get_status_string(timer, sizeof(timer));
+  const char* display_fields = strncmp(display, "INFO:", 5) == 0
+      ? display + 5 : display;
+  snprintf(
+      body, sizeof(body),
+      "%s|%s|CounterDirection=%s|CounterTarget=%u|TimerSetting=%s:%lu"
+      "|Clock=%s|Diagnostic=%s",
+      display_fields, timer, _display->counter_counts_up() ? "UP" : "DOWN",
+      _display->counter_target(), _timer_direction == TIMER_UP ? "UP" : "DOWN",
+      static_cast<unsigned long>(_timer_seconds),
+      _display->is_clock_set() ? "set" : "unset",
+      _display->is_led_test_active() ? "on" : "off");
+  snprintf(response, sizeof(response), "%s:%08lX:%lu|%s", message_type,
+           static_cast<unsigned long>(_ble->boot_id()),
+           static_cast<unsigned long>(_ble->state_revision()), body);
+  respond(response);
 }
 
 // ============================================================================
@@ -368,7 +391,7 @@ bool CommandHandler::_handle_timer(const char* data) {
   if (strcmp(data, "STATUS") == 0) {
     char status[48];
     timer->get_status_string(status, sizeof(status));
-    respond(status);
+    respond_ok("TIMER", status);
     return true;
   }
   if (strcmp(data, "PAUSE") == 0) {

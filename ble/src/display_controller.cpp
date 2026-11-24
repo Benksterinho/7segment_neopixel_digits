@@ -18,7 +18,7 @@ DisplayController::DisplayController()
       _power_on(true), _current_time(0), _last_update_ms(0),
       _timer(nullptr), _led_test_active(false), _led_test_started_ms(0),
       _last_text{}, _last_color(0), _last_show_ms(0), _last_brightness(0),
-      _last_frame_valid(false), _last_frame_off(false) {
+      _last_frame_valid(false), _last_frame_off(false), _state_generation(0) {
 }
 
 DisplayController::~DisplayController() {
@@ -111,9 +111,11 @@ void DisplayController::update() {
 }
 
 void DisplayController::set_color(uint8_t r, uint8_t g, uint8_t b) {
+  if (_color_r == r && _color_g == g && _color_b == b) return;
   _color_r = r;
   _color_g = g;
   _color_b = b;
+  ++_state_generation;
 }
 
 void DisplayController::get_color(uint8_t* r, uint8_t* g, uint8_t* b) const {
@@ -123,7 +125,9 @@ void DisplayController::get_color(uint8_t* r, uint8_t* g, uint8_t* b) const {
 }
 
 void DisplayController::set_brightness(uint8_t brightness) {
+  if (_brightness == brightness) return;
   _brightness = brightness;
+  ++_state_generation;
 }
 
 uint8_t DisplayController::get_brightness() const {
@@ -131,11 +135,13 @@ uint8_t DisplayController::get_brightness() const {
 }
 
 void DisplayController::set_mode(ble_display_mode_t mode) {
+  const bool changed = _mode != mode;
   if (mode != MODE_TIMER && _timer) {
     _timer->update();
     if (_timer->get_state() == TIMER_FINISHED) _timer->stop();
   }
   _mode = mode;
+  if (changed) ++_state_generation;
 }
 
 ble_display_mode_t DisplayController::get_mode() const {
@@ -146,12 +152,17 @@ void DisplayController::increment_counter(int16_t delta) {
   int32_t value = _counter + delta;
   if (value < 0) value = 0;
   if (value > 9999) value = 9999;
-  _counter = value;
+  if (_counter != value) {
+    _counter = value;
+    ++_state_generation;
+  }
 }
 
 void DisplayController::set_counter(uint16_t value) {
   if (value > 9999) value = 9999;
+  if (_counter == value) return;
   _counter = value;
+  ++_state_generation;
 }
 
 uint16_t DisplayController::get_counter() const {
@@ -160,9 +171,14 @@ uint16_t DisplayController::get_counter() const {
 
 bool DisplayController::configure_counter(bool count_up, uint16_t endpoint) {
   if (endpoint == 0 || endpoint > 9999) return false;
+  const uint16_t counter = count_up ? 0 : endpoint;
+  const uint16_t target = count_up ? endpoint : 0;
+  const bool changed = _counter_up != count_up || _counter != counter ||
+                       _counter_target != target;
   _counter_up = count_up;
-  _counter = count_up ? 0 : endpoint;
-  _counter_target = count_up ? endpoint : 0;
+  _counter = counter;
+  _counter_target = target;
+  if (changed) ++_state_generation;
   return true;
 }
 
@@ -175,6 +191,7 @@ bool DisplayController::step_counter() {
     if (_counter < _counter_target) return false;
     --_counter;
   }
+  ++_state_generation;
   return true;
 }
 
@@ -196,15 +213,30 @@ bool DisplayController::set_time(time_t unix_timestamp) {
     Serial.println("ERROR: Failed to set clock");
     return false;
   }
+  ++_state_generation;
   return true;
 }
 
 void DisplayController::set_power(bool on) {
+  if (_power_on == on) return;
   _power_on = on;
+  ++_state_generation;
 }
 
 bool DisplayController::is_power_on() const {
   return _power_on;
+}
+
+bool DisplayController::is_clock_set() const {
+  return time(nullptr) >= 1577836800;
+}
+
+bool DisplayController::is_led_test_active() const {
+  return _led_test_active.load();
+}
+
+uint32_t DisplayController::get_state_generation() const {
+  return _state_generation;
 }
 
 bool DisplayController::start_led_test() {
@@ -214,11 +246,12 @@ bool DisplayController::start_led_test() {
   if (_timer->get_state() != TIMER_STOPPED) return false;
   _led_test_started_ms = millis();
   _led_test_active = true;
+  ++_state_generation;
   return true;
 }
 
 void DisplayController::stop_led_test() {
-  _led_test_active = false;
+  if (_led_test_active.exchange(false)) ++_state_generation;
 }
 
 const char* DisplayController::get_mode_string() const {

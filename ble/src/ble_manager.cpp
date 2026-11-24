@@ -3,7 +3,9 @@
 #include "command_handler.h"
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <esp_system.h>
 #include <cstring>
+#include <mutex>
 
 #define UART_SERVICE_UUID "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
 #define UART_RX_CHARACTERISTIC_UUID "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
@@ -32,7 +34,9 @@ class BLEManager::RxCallbacks : public NimBLECharacteristicCallbacks {
 BLEManager::BLEManager()
     : _initialized(false), _connected(false), _server(nullptr),
       _uart_rx(nullptr), _uart_tx(nullptr), _handler(nullptr),
-      _line_length(0), _line_overflow(false) {}
+      _line_length(0), _line_overflow(false), _command_head(0),
+      _command_tail(0), _command_count(0), _rejected_command_count(0),
+      _boot_id(0), _state_revision(0) {}
 
 void BLEManager::set_command_handler(CommandHandler* handler) {
   _handler = handler;
@@ -51,6 +55,8 @@ bool BLEManager::begin() {
   if (!NimBLEDevice::init(BLE_DEVICE_NAME)) {
     return false;
   }
+  _boot_id = esp_random();
+  _state_revision = 0;
 
   _server = NimBLEDevice::createServer();
   if (!_server) {
@@ -113,10 +119,58 @@ void BLEManager::update() {
   if (_server) {
     _connected = _server->getConnectedCount() > 0;
   }
+  if (_handler && _dequeue_rejected_command()) {
+    _handler->respond_error("COMMAND", "BUSY");
+    return;
+  }
+  char command[192];
+  if (_handler && _dequeue_command(command, sizeof(command))) {
+    _handler->process_command(command);
+  }
 }
 
 bool BLEManager::is_connected() const {
-  return _connected;
+  return _connected.load();
+}
+
+uint32_t BLEManager::boot_id() const {
+  return _boot_id;
+}
+
+uint32_t BLEManager::state_revision() const {
+  return _state_revision;
+}
+
+uint32_t BLEManager::advance_state_revision() {
+  return ++_state_revision;
+}
+
+bool BLEManager::_enqueue_command(const char* command) {
+  std::lock_guard<std::mutex> lock(_command_mutex);
+  if (_command_count == COMMAND_QUEUE_SIZE) {
+    ++_rejected_command_count;
+    return false;
+  }
+  snprintf(_commands[_command_tail], sizeof(_commands[_command_tail]), "%s", command);
+  _command_tail = (_command_tail + 1) % COMMAND_QUEUE_SIZE;
+  ++_command_count;
+  return true;
+}
+
+bool BLEManager::_dequeue_rejected_command() {
+  std::lock_guard<std::mutex> lock(_command_mutex);
+  if (_rejected_command_count == 0) return false;
+  --_rejected_command_count;
+  return true;
+}
+
+bool BLEManager::_dequeue_command(char* command, size_t size) {
+  std::lock_guard<std::mutex> lock(_command_mutex);
+  if (_command_count == 0 || !command || size == 0) return false;
+  snprintf(command, size, "%s", _commands[_command_head]);
+  _command_head = (_command_head + 1) % COMMAND_QUEUE_SIZE;
+  --_command_count;
+  return true;
 }
 
 int BLEManager::send_message(const char* message) {
@@ -139,7 +193,7 @@ int BLEManager::send_message(const char* message) {
 }
 
 int8_t BLEManager::get_rssi() const {
-  return _connected ? -50 : 0;
+  return _connected.load() ? -50 : 0;
 }
 
 void BLEManager::stop() {
@@ -154,7 +208,7 @@ void BLEManager::stop() {
 }
 
 void BLEManager::restart_advertising() {
-  if (_initialized && !_connected) {
+  if (_initialized && !_connected.load()) {
     NimBLEDevice::startAdvertising();
   }
 }
@@ -162,6 +216,15 @@ void BLEManager::restart_advertising() {
 void BLEManager::_on_connect() {
   if (g_ble_manager) {
     g_ble_manager->_connected = true;
+    g_ble_manager->_line_length = 0;
+    g_ble_manager->_line_overflow = false;
+    {
+      std::lock_guard<std::mutex> lock(g_ble_manager->_command_mutex);
+      g_ble_manager->_command_head = 0;
+      g_ble_manager->_command_tail = 0;
+      g_ble_manager->_command_count = 0;
+      g_ble_manager->_rejected_command_count = 0;
+    }
     if (BLE_DEBUG) {
       Serial.println("BLE client connected");
     }
@@ -173,6 +236,13 @@ void BLEManager::_on_disconnect() {
     g_ble_manager->_connected = false;
     g_ble_manager->_line_length = 0;
     g_ble_manager->_line_overflow = false;
+    {
+      std::lock_guard<std::mutex> lock(g_ble_manager->_command_mutex);
+      g_ble_manager->_command_head = 0;
+      g_ble_manager->_command_tail = 0;
+      g_ble_manager->_command_count = 0;
+      g_ble_manager->_rejected_command_count = 0;
+    }
     if (BLE_DEBUG) {
       Serial.println("BLE client disconnected");
     }
@@ -194,10 +264,13 @@ void BLEManager::_on_rx_written(const uint8_t* value, size_t length) {
     }
     if (c == '\n') {
       if (g_ble_manager->_line_overflow) {
-        g_ble_manager->_handler->respond_error("COMMAND", "Line too long");
+        {
+          std::lock_guard<std::mutex> lock(g_ble_manager->_command_mutex);
+          ++g_ble_manager->_rejected_command_count;
+        }
       } else if (g_ble_manager->_line_length) {
         g_ble_manager->_line[g_ble_manager->_line_length] = '\0';
-        g_ble_manager->_handler->process_command(g_ble_manager->_line);
+        g_ble_manager->_enqueue_command(g_ble_manager->_line);
       }
       g_ble_manager->_line_length = 0;
       g_ble_manager->_line_overflow = false;
