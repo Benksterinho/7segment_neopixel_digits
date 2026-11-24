@@ -51,7 +51,8 @@ and macOS have connected to the ESP32-C3 using Bleak.
    Enabling or disabling it only changes visibility; it does not stop a test.
    **Test LEDs** briefly displays `88:8.8` in dim red, illuminating all digit
    segments, the colon, and the decimal point. It ends automatically after
-   30 seconds or can be ended with **Stop LED test**. The test requires the
+   30 seconds, can be ended with **Stop LED test**, and stops on BLE disconnect.
+   The test requires the
    display to be on, brightness above zero, and the timer stopped; it does not
    persist changes to display settings. Other control commands end the test.
    Look for unlit pixels or incorrect positions; this is not an electrical
@@ -63,8 +64,10 @@ and macOS have connected to the ESP32-C3 using Bleak.
    device updates. UI commands and STATUS reads use one serialized worker.
    If an error is shown, read it before retrying. A timeout does not prove a
    command failed; the app reconciles state and never blindly replays a
-   mutating command. If the BLE link is lost, scan and reconnect to inspect the
-   state.
+   mutating command. Transaction IDs prevent late responses from completing a
+   later request; the power control waits for the response and confirmed state
+   before accepting another click. If the BLE link is lost, scan and reconnect
+   to inspect the state.
 
 Only one BLE client should control a display at a time. The app rejects a
 second tab connecting to the same display within the same desktop process;
@@ -102,7 +105,7 @@ PYTHONPATH=desktop .venv/bin/python -m unittest discover -s desktop/tests -v
 ```
 
 The event/revision protocol requires matching protocol-v2 desktop and BLE
-firmware. The desktop reports incompatible legacy firmware rather than
+firmware advertising `TXID`. The desktop reports incompatible older firmware rather than
 silently switching back to polling. Linux automated tests and firmware builds
 passed, and the protocol-v2 firmware was deployed over Wi-Fi OTA. The Linux
 GUI synchronized with the updated board and exercised timer control and

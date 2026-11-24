@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 import sys
+import logging
 
 from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
@@ -134,6 +135,10 @@ class BleTransport:
     def _disconnected(self, client: BleakClient) -> None:
         if client is not self._client:
             return
+        logging.getLogger(__name__).info(
+            "ble_transport_disconnect callback_client=%r closing=%s",
+            client, self._closing,
+        )
         self._client = None
         self._buffer.clear()
         self._messages.put_nowait(ConnectionLost("Bluetooth connection lost."))
@@ -142,20 +147,29 @@ class BleTransport:
             self._on_disconnect("Bluetooth connection lost.")
 
     def _notification(self, _sender: object, data: bytearray) -> None:
+        try:
+            self._process_notification(data)
+        except Exception as error:
+            logging.getLogger(__name__).exception("ble_notification_callback_failure")
+            self._messages.put_nowait(ValueError(f"BLE notification callback failed: {error}"))
+
+    def _process_notification(self, data: bytearray) -> None:
         self._buffer.extend(data)
-        if len(self._buffer) > 1024:
-            self._buffer.clear()
-            self._messages.put_nowait(ValueError("Device message is too long."))
-            return
         while b"\n" in self._buffer:
             line, _, rest = self._buffer.partition(b"\n")
             self._buffer[:] = rest
+            if len(line) > 1024:
+                self._messages.put_nowait(ValueError("Device message is too long."))
+                continue
             try:
                 self._messages.put_nowait(line.decode("utf-8").rstrip("\r"))
             except UnicodeDecodeError as error:
                 self._messages.put_nowait(
                     ValueError(f"Device sent invalid UTF-8: {error}")
                 )
+        if len(self._buffer) > 1024:
+            self._buffer.clear()
+            self._messages.put_nowait(ValueError("Device message is too long."))
 
     async def send(self, command: str) -> None:
         if not command or "\n" in command or "\r" in command:
@@ -165,10 +179,14 @@ class BleTransport:
             client = self._client
             if client is None or not client.is_connected:
                 raise ConnectionLost("Not connected.")
-            for start in range(0, len(payload), 20):
-                await client.write_gatt_char(
-                    RX_UUID, payload[start:start + 20], response=True
-                )
+            try:
+                for start in range(0, len(payload), 20):
+                    await client.write_gatt_char(
+                        RX_UUID, payload[start:start + 20], response=True
+                    )
+            except Exception as error:
+                logging.getLogger(__name__).exception("ble_transport_write_exception")
+                raise ConnectionLost("Bluetooth communication failed.") from error
 
     async def next_message(self) -> str:
         message = await self._messages.get()

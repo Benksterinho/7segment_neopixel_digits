@@ -28,6 +28,8 @@ public:
      * Returns: true = command handled, false = unknown/error
      */
     bool process_command(const char* line);
+    void respond_busy(const char* line);
+    void client_disconnected();
     void publish_state_event();
     timer_direction_t timer_direction() const;
     uint32_t timer_seconds() const;
@@ -53,6 +55,8 @@ private:
     BLEManager* _ble;
     timer_direction_t _timer_direction;
     uint32_t _timer_seconds;
+    uint32_t _transaction_id;
+    bool _process_command(const char* line);
 
     // Command handlers
     bool _handle_color(const char* data);

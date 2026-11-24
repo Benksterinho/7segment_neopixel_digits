@@ -18,8 +18,8 @@ class BLEManager::ServerCallbacks : public NimBLEServerCallbacks {
     BLEManager::_on_connect();
   }
 
-  void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
-    BLEManager::_on_disconnect();
+  void onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int reason) override {
+    BLEManager::_on_disconnect(info.getConnHandle(), reason);
   }
 };
 
@@ -32,10 +32,13 @@ class BLEManager::RxCallbacks : public NimBLECharacteristicCallbacks {
 };
 
 BLEManager::BLEManager()
-    : _initialized(false), _connected(false), _send_failed(false), _server(nullptr),
+    : _initialized(false), _connected(false), _send_failed(false),
+      _disconnect_pending(false), _transmitting(false), _connection_generation(0),
+      _command_generation(0), _command_active(false), _server(nullptr),
       _uart_rx(nullptr), _uart_tx(nullptr), _handler(nullptr),
       _line_length(0), _line_overflow(false), _command_head(0),
-      _command_tail(0), _command_count(0), _rejected_command_count(0),
+      _command_tail(0), _command_count(0), _rejected_head(0), _rejected_tail(0),
+      _rejected_command_count(0), _rejection_overflow(false),
       _boot_id(0), _state_revision(0) {}
 
 void BLEManager::set_command_handler(CommandHandler* handler) {
@@ -116,17 +119,33 @@ bool BLEManager::begin() {
 }
 
 void BLEManager::update() {
+  if (_disconnect_pending.exchange(false)) {
+    if (_handler) _handler->client_disconnected();
+    return;
+  }
   if (_server) {
     _connected = _server->getConnectedCount() > 0;
   }
   if (_send_failed) return;
-  if (_handler && _dequeue_rejected_command()) {
-    _handler->respond_error("COMMAND", "BUSY");
+  if (_rejection_overflow.exchange(false)) {
+    Serial.println("ERROR: BLE rejection queue overflow; disconnecting client");
+    if (_server) {
+      for (const auto peer : _server->getPeerDevices()) _server->disconnect(peer);
+    }
+    return;
+  }
+  char rejected[13];
+  if (_handler && _dequeue_rejected_command(rejected, sizeof(rejected))) {
+    _command_active = true;
+    _handler->respond_busy(rejected);
+    _command_active = false;
     return;
   }
   char command[192];
   if (_handler && _dequeue_command(command, sizeof(command))) {
+    _command_active = true;
     _handler->process_command(command);
+    _command_active = false;
   }
 }
 
@@ -149,7 +168,7 @@ uint32_t BLEManager::advance_state_revision() {
 bool BLEManager::_enqueue_command(const char* command) {
   std::lock_guard<std::mutex> lock(_command_mutex);
   if (_command_count == COMMAND_QUEUE_SIZE) {
-    ++_rejected_command_count;
+    _enqueue_rejected_command(command);
     return false;
   }
   snprintf(_commands[_command_tail], sizeof(_commands[_command_tail]), "%s", command);
@@ -158,9 +177,24 @@ bool BLEManager::_enqueue_command(const char* command) {
   return true;
 }
 
-bool BLEManager::_dequeue_rejected_command() {
+void BLEManager::_enqueue_rejected_command(const char* command) {
+  // Caller holds _command_mutex.
+  if (_rejected_command_count == COMMAND_QUEUE_SIZE) {
+    _rejection_overflow = true;
+    return;
+  }
+  snprintf(_rejected_commands[_rejected_tail], sizeof(_rejected_commands[0]),
+           "%.12s", command);
+  _rejected_tail = (_rejected_tail + 1) % COMMAND_QUEUE_SIZE;
+  ++_rejected_command_count;
+}
+
+bool BLEManager::_dequeue_rejected_command(char* command, size_t size) {
   std::lock_guard<std::mutex> lock(_command_mutex);
   if (_rejected_command_count == 0) return false;
+  _command_generation = _connection_generation.load();
+  snprintf(command, size, "%s", _rejected_commands[_rejected_head]);
+  _rejected_head = (_rejected_head + 1) % COMMAND_QUEUE_SIZE;
   --_rejected_command_count;
   return true;
 }
@@ -168,6 +202,7 @@ bool BLEManager::_dequeue_rejected_command() {
 bool BLEManager::_dequeue_command(char* command, size_t size) {
   std::lock_guard<std::mutex> lock(_command_mutex);
   if (_command_count == 0 || !command || size == 0) return false;
+  _command_generation = _connection_generation.load();
   snprintf(command, size, "%s", _commands[_command_head]);
   _command_head = (_command_head + 1) % COMMAND_QUEUE_SIZE;
   --_command_count;
@@ -179,6 +214,12 @@ int BLEManager::send_message(const char* message) {
     return -1;
   }
 
+  struct Sending {
+    std::atomic<bool>& active;
+    explicit Sending(std::atomic<bool>& value) : active(value) { active = true; }
+    ~Sending() { active = false; }
+  } sending(_transmitting);
+  const uint32_t generation = _command_active ? _command_generation : _connection_generation.load();
   const size_t length = strlen(message);
   const size_t frame_length = length + 1;
   size_t sent = 0;
@@ -192,7 +233,7 @@ int BLEManager::send_message(const char* message) {
 
     const uint32_t started = millis();
     while (true) {
-      if (!_connected) return -1;
+      if (!_connected || _connection_generation.load() != generation) return -1;
       if (_uart_tx->notify(chunk, chunk_size)) break;
       if (millis() - started >= 100) {
         Serial.println("ERROR: BLE notification timed out; disconnecting client");
@@ -227,33 +268,49 @@ void BLEManager::stop() {
 void BLEManager::_on_connect() {
   if (g_ble_manager) {
     g_ble_manager->_send_failed = false;
-    g_ble_manager->_connected = true;
     g_ble_manager->_line_length = 0;
     g_ble_manager->_line_overflow = false;
     {
       std::lock_guard<std::mutex> lock(g_ble_manager->_command_mutex);
+      ++g_ble_manager->_connection_generation;
       g_ble_manager->_command_head = 0;
       g_ble_manager->_command_tail = 0;
       g_ble_manager->_command_count = 0;
+      g_ble_manager->_rejected_head = 0;
+      g_ble_manager->_rejected_tail = 0;
       g_ble_manager->_rejected_command_count = 0;
+      g_ble_manager->_rejection_overflow = false;
     }
+    g_ble_manager->_connected = true;
     if (BLE_DEBUG) {
       Serial.println("BLE client connected");
     }
   }
 }
 
-void BLEManager::_on_disconnect() {
+void BLEManager::_on_disconnect(uint16_t handle, int reason) {
   if (g_ble_manager) {
     g_ble_manager->_connected = false;
+    g_ble_manager->_disconnect_pending = true;
     g_ble_manager->_line_length = 0;
     g_ble_manager->_line_overflow = false;
     {
       std::lock_guard<std::mutex> lock(g_ble_manager->_command_mutex);
+      ++g_ble_manager->_connection_generation;
+      Serial.printf("BLE disconnect reason=%d handle=%u boot=%08lX revision=%lu queued=%u transmitting=%u send_failed=%u\n",
+                    reason, static_cast<unsigned>(handle),
+                    static_cast<unsigned long>(g_ble_manager->_boot_id),
+                    static_cast<unsigned long>(g_ble_manager->_state_revision.load()),
+                    static_cast<unsigned>(g_ble_manager->_command_count),
+                    static_cast<unsigned>(g_ble_manager->_transmitting.load()),
+                    static_cast<unsigned>(g_ble_manager->_send_failed.load()));
       g_ble_manager->_command_head = 0;
       g_ble_manager->_command_tail = 0;
       g_ble_manager->_command_count = 0;
+      g_ble_manager->_rejected_head = 0;
+      g_ble_manager->_rejected_tail = 0;
       g_ble_manager->_rejected_command_count = 0;
+      g_ble_manager->_rejection_overflow = false;
     }
     if (BLE_DEBUG) {
       Serial.println("BLE client disconnected");
@@ -278,7 +335,8 @@ void BLEManager::_on_rx_written(const uint8_t* value, size_t length) {
       if (g_ble_manager->_line_overflow) {
         {
           std::lock_guard<std::mutex> lock(g_ble_manager->_command_mutex);
-          ++g_ble_manager->_rejected_command_count;
+          g_ble_manager->_line[g_ble_manager->_line_length] = '\0';
+          g_ble_manager->_enqueue_rejected_command(g_ble_manager->_line);
         }
       } else if (g_ble_manager->_line_length) {
         g_ble_manager->_line[g_ble_manager->_line_length] = '\0';

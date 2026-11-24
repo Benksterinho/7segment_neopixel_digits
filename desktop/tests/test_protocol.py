@@ -62,6 +62,16 @@ class ProtocolTests(unittest.TestCase):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 parse_snapshot(line)
 
+    def test_tagged_response_parsing_and_invalid_ids(self):
+        for line in ("OK:POWER:off", "ERROR:POWER:bad", "PONG", STATUS_V2):
+            message = parse_message(f"@4294967295:{line}")
+            self.assertEqual(message.transaction_id, 0xFFFFFFFF)
+            self.assertEqual(message.raw, f"@4294967295:{line}")
+        for line in ("@0:PONG", "@01:PONG", "@4294967296:PONG",
+                     "@1:@2:PONG", "@1:EVENT:bad", "@x:PONG"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                parse_message(line)
+
     def test_timer_boundaries(self):
         self.assertEqual(timer_start("DOWN", "5", "0"), "TIMER:START:DOWN:300")
         self.assertEqual(timer_start("UP", "0", "0"), "TIMER:START:UP")

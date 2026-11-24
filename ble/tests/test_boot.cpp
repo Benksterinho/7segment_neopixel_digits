@@ -6,6 +6,7 @@
 #include <ArduinoOTA.h>
 #include <WiFi.h>
 #include <cassert>
+#include <string>
 
 FakeSerial Serial;
 FakeArduinoOTA ArduinoOTA;
@@ -17,16 +18,29 @@ void delay(uint32_t ms) { now_ms += ms; }
 void configTzTime(const char*, const char*) {}
 
 static uint32_t fake_revision;
+static CommandHandler* fake_handler;
+static bool fake_disconnected;
+static unsigned sent_messages;
+static std::string last_message;
 BLEManager::BLEManager() {}
 BLEManager::~BLEManager() {}
 bool BLEManager::begin() { return true; }
-void BLEManager::set_command_handler(CommandHandler*) {}
-void BLEManager::update() {}
+void BLEManager::set_command_handler(CommandHandler* handler) { fake_handler = handler; }
+void BLEManager::update() {
+  if (fake_disconnected) {
+    fake_disconnected = false;
+    fake_handler->client_disconnected();
+  }
+}
 bool BLEManager::is_connected() const { return false; }
 uint32_t BLEManager::boot_id() const { return 0x4A92C013; }
 uint32_t BLEManager::state_revision() const { return fake_revision; }
 uint32_t BLEManager::advance_state_revision() { return ++fake_revision; }
-int BLEManager::send_message(const char*) { return 1; }
+int BLEManager::send_message(const char* message) {
+  ++sent_messages;
+  last_message = message;
+  return 1;
+}
 
 static bool has_saved;
 static bool fail_save;
@@ -119,6 +133,35 @@ int main() {
   assert(g_display_controller->get_timer_manager()->get_state() == TIMER_STOPPED);
   assert(!g_command_handler->process_command("TIMER:START"));
 
+  assert(g_command_handler->process_command("DIAG:START"));
+  now_ms += 33;
+  loop();
+  assert(Adafruit_NeoPixel::last->pixels[0] == 0x640000);
+  const uint32_t diagnostic_revision = fake_revision;
+  const unsigned before_disconnect = sent_messages;
+  fake_disconnected = true;
+  now_ms += 33;
+  loop();
+  assert(!g_display_controller->is_led_test_active());
+  assert(Adafruit_NeoPixel::last->pixels[0] != 0x640000);
+  assert(fake_revision == diagnostic_revision + 1);
+  assert(sent_messages == before_disconnect);
+  assert(g_command_handler->process_command("STATUS"));
+  assert(last_message.find("|Diagnostic=off") != std::string::npos);
+  assert(g_command_handler->process_command("TIMER:START:UP"));
+  fake_disconnected = true;
+  loop();
+  assert(g_display_controller->get_timer_manager()->get_state() == TIMER_RUNNING);
+
+  assert(g_command_handler->process_command("TIMER:STOP"));
+  assert(g_command_handler->process_command("DIAG:START"));
+  delete g_command_handler;
+  delete g_ble_manager;
+  delete g_display_controller;
+  g_state_dirty = false;
+  g_ota_initialized = false;
+  setup();
+  assert(!g_display_controller->is_led_test_active());
   delete g_command_handler;
   delete g_ble_manager;
   delete g_display_controller;

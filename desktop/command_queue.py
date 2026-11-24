@@ -34,6 +34,8 @@ class _WorkItem:
 
 
 class CommandWorker:
+    _process_operation_ids = itertools.count(1)
+
     def __init__(
         self,
         transport: BleTransport,
@@ -49,7 +51,7 @@ class CommandWorker:
             tuple[int, int, _WorkItem]
         ] = asyncio.PriorityQueue()
         self._sequence = itertools.count()
-        self._operation_ids = itertools.count(1)
+        self._operation_ids = self._process_operation_ids
         self._reader_task: asyncio.Task | None = None
         self._worker_task: asyncio.Task | None = None
         self._inflight: _WorkItem | None = None
@@ -65,6 +67,10 @@ class CommandWorker:
         return self._inflight is not None
 
     @property
+    def in_flight_command(self) -> str | None:
+        return self._inflight.command if self._inflight is not None else None
+
+    @property
     def queue_depth(self) -> int:
         return self._queue.qsize()
 
@@ -77,10 +83,23 @@ class CommandWorker:
         item = self._inflight
         return (
             f"session={self._session_id} operation={item.operation_id} "
-            f"command={item.command.split(':', 1)[0]}"
+            f"transaction={item.operation_id} command={item.command}"
             if item is not None
-            else f"session={self._session_id} operation=- command=-"
+            else f"session={self._session_id} operation=- transaction=- command=-"
         )
+
+    @property
+    def reconciliation_pending(self) -> bool:
+        return (
+            self._reconciliation_required or self._reconciliation_queued
+            or (self._inflight is not None and self._inflight.reconciliation)
+        )
+
+    def _next_operation_id(self) -> int:
+        operation_id = next(self._operation_ids)
+        if operation_id > 0xFFFFFFFF:
+            raise ConnectionLost("BLE transaction IDs exhausted; restart the desktop app.")
+        return operation_id
 
     def start(self) -> None:
         if self._started:
@@ -103,7 +122,7 @@ class CommandWorker:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[ProtocolMessage] = loop.create_future()
         item = _WorkItem(
-            operation_id=next(self._operation_ids),
+            operation_id=self._next_operation_id(),
             command=command,
             expected_kind=self._expected_kind(command),
             future=future,
@@ -122,9 +141,15 @@ class CommandWorker:
             or self._reconciliation_queued
         ):
             return
+        try:
+            operation_id = self._next_operation_id()
+        except ConnectionLost as error:
+            self._on_error(error)
+            self._fail_inflight(error)
+            return
         self._reconciliation_queued = True
         item = _WorkItem(
-            operation_id=next(self._operation_ids),
+            operation_id=operation_id,
             command="STATUS",
             expected_kind="STATUS",
             future=None,
@@ -173,10 +198,11 @@ class CommandWorker:
                     return
 
                 self._log.info(
-                    "ble_rx session=%s at=%.6f kind=%s revision=%s",
+                    "ble_rx session=%s at=%.6f kind=%s transaction=%s revision=%s",
                     self._session_id,
                     time.monotonic(),
                     message.kind,
+                    message.transaction_id,
                     message.snapshot.revision if message.snapshot else "-",
                 )
                 if message.kind == "EVENT":
@@ -184,38 +210,58 @@ class CommandWorker:
                     if self._reconciliation_required:
                         self.request_reconciliation(priority=0)
                     continue
-                if message.kind == "STATUS":
-                    self._on_message(message)
-                    item = self._inflight
-                    if (
-                        item is not None
-                        and item.command == "STATUS"
-                        and item.response is not None
-                        and not item.response.done()
-                    ):
-                        item.response.set_result(message)
-                    if message.kind == "STATUS":
-                        self._reconciliation_required = False
-                        self._reconciliation_queued = False
-                    continue
-
                 item = self._inflight
-                if item is None or not self._matches(item, message):
+                if message.transaction_id is None:
+                    error = ProtocolIncompatible(
+                        "This display firmware is incompatible. Install TXID-capable protocol v2 firmware."
+                    )
+                    self._log.warning("ble_protocol_mismatch session=%s message=%s",
+                                      self._session_id, message.raw)
+                    self._on_error(error)
+                    self._fail_inflight(error)
+                    continue
+                if (
+                    item is not None and message.transaction_id == item.operation_id
+                    and (item.response is None or item.response.done())
+                ):
                     self._log.warning(
-                        "ble_unmatched session=%s operation=%s message=%s",
+                        "ble_late_or_unmatched session=%s operation=%s transaction=%s message=%s",
+                        self._session_id, item.operation_id,
+                        message.transaction_id, message.raw,
+                    )
+                    continue
+                if item is None or not self._matches(item, message):
+                    if item is not None and message.transaction_id == item.operation_id:
+                        error = ValueError(f"Unexpected response for transaction {item.operation_id}: {message.raw}")
+                        self._log.warning("ble_protocol_error %s error=%s",
+                                          self.diagnostic_context, error)
+                        self._reconciliation_required = True
+                        self._on_error(error)
+                        if item.response is not None and not item.response.done():
+                            item.response.set_exception(error)
+                        continue
+                    self._log.warning(
+                        "ble_late_or_unmatched session=%s operation=%s transaction=%s message=%s",
                         self._session_id,
                         item.operation_id if item else "-",
+                        message.transaction_id,
                         message.raw,
                     )
-                    self._reconciliation_required = True
-                    self.request_reconciliation(priority=0)
                     continue
-                if item.response is not None and not item.response.done():
-                    if message.kind == "ERROR":
-                        item.response.set_exception(DeviceError(message.data))
-                    else:
-                        item.response.set_result(message)
+                if item.response is None or item.response.done():
+                    self._log.warning(
+                        "ble_late_or_unmatched session=%s operation=%s transaction=%s message=%s",
+                        self._session_id, item.operation_id,
+                        message.transaction_id, message.raw,
+                    )
+                    continue
                 self._on_message(message)
+                if message.kind == "STATUS":
+                    self._reconciliation_required = False
+                if message.kind == "ERROR":
+                    item.response.set_exception(DeviceError(message.data))
+                else:
+                    item.response.set_result(message)
         except asyncio.CancelledError:
             raise
 
@@ -228,7 +274,7 @@ class CommandWorker:
                 try:
                     await self._transact(
                         _WorkItem(
-                            operation_id=next(self._operation_ids),
+                            operation_id=self._next_operation_id(),
                             command="STATUS",
                             expected_kind="STATUS",
                             future=None,
@@ -265,6 +311,12 @@ class CommandWorker:
                     item.future.cancel()
                 raise
             except Exception as error:
+                self._inflight = item
+                self._log.warning(
+                    "ble_transaction_failed %s queue_depth=%d reconciliation=%s error=%s:%s",
+                    self.diagnostic_context, self.queue_depth,
+                    self.reconciliation_pending, type(error).__name__, error,
+                )
                 if item.future is not None and not item.future.done():
                     item.future.set_exception(error)
                 self._on_error(error)
@@ -282,9 +334,10 @@ class CommandWorker:
         self._inflight = item
         sent_at = time.monotonic()
         self._log.info(
-            "ble_tx session=%s operation=%d command=%s queued_at=%.6f sent_at=%.6f "
+            "ble_tx session=%s operation=%d transaction=%d command=%s queued_at=%.6f sent_at=%.6f "
             "queue_depth=%d retry_safe=%s",
             self._session_id,
+            item.operation_id,
             item.operation_id,
             name,
             item.enqueued_at,
@@ -293,7 +346,7 @@ class CommandWorker:
             item.retry_safe,
         )
         try:
-            await self._transport.send(item.command)
+            await self._transport.send(f"@{item.operation_id}:{item.command}")
             result = await asyncio.wait_for(response, item.timeout)
             self._log.info(
                 "ble_done session=%s operation=%d command=%s completed_at=%.6f",
@@ -305,9 +358,22 @@ class CommandWorker:
             return result
         except TimeoutError as error:
             self._reconciliation_required = True
+            self._log.warning(
+                "ble_timeout session=%s operation=%d transaction=%d command=%s queue_depth=%d",
+                self._session_id, item.operation_id, item.operation_id,
+                item.command, self.queue_depth,
+            )
             raise CommandTimeout(
                 f"Response timed out for {name}; command outcome is unknown."
             ) from error
+        except Exception as error:
+            self._log.warning(
+                "ble_transaction_exception session=%s operation=%d transaction=%d "
+                "command=%s error=%s:%s",
+                self._session_id, item.operation_id, item.operation_id,
+                item.command, type(error).__name__, error,
+            )
+            raise
         finally:
             self._inflight = None
             item.response = None
@@ -325,8 +391,12 @@ class CommandWorker:
 
     @staticmethod
     def _matches(item: _WorkItem, message: ProtocolMessage) -> bool:
-        name = item.command.split(":", 1)[0]
+        if message.transaction_id != item.operation_id:
+            return False
+        name = item.command.split(":", 1)[0].upper()
         if message.kind == "ERROR" and message.command == "COMMAND":
+            return True
+        if message.kind == "ERROR" and message.command == name:
             return True
         if item.expected_kind != "OK/ERROR":
             return message.kind == item.expected_kind
@@ -334,6 +404,7 @@ class CommandWorker:
 
     @staticmethod
     def _expected_kind(command: str) -> str:
+        command = command.upper()
         if command in ("STATUS", "INFO", "PING", "MODES"):
             return {
                 "STATUS": "STATUS",

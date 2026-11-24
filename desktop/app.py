@@ -28,6 +28,9 @@ class Facilitator:
         self.busy = False
         self.pending_commands = 0
         self.pending_power: bool | None = None
+        self.power_response_received = False
+        self.power_state_confirmed = False
+        self.power_reconciling = False
         self.connected_label = "Connected"
         self.controls = []
         self.build()
@@ -166,6 +169,10 @@ class Facilitator:
                     background: transparent !important;
                     color: #4d5861 !important;
                 }
+                .q-btn.power-button.power-pending.power-on:disabled,
+                .q-btn.power-button.power-pending.power-on.disabled { color: #36b36b !important; }
+                .q-btn.power-button.power-pending.power-off:disabled,
+                .q-btn.power-button.power-pending.power-off.disabled { color: #697782 !important; }
                 .q-btn:focus-visible {
                     outline: 2px solid #70baff;
                     outline-offset: 2px;
@@ -509,12 +516,17 @@ class Facilitator:
         self.diagnostics_tab.set_visibility(enabled)
 
     async def toggle_power(self) -> None:
-        if self.status is None:
+        if (
+            self.status is None or self.pending_power is not None or self.busy
+            or not self.transport.connected or self.worker is None
+            or self.state.synchronizing or self.state.degraded
+        ):
             return
-        current = self.pending_power
-        if current is None:
-            current = self.status.power
-        self.pending_power = not current
+        self.pending_power = not self.status.power
+        self.power_response_received = False
+        self.power_state_confirmed = False
+        self.power_reconciling = False
+        self.update_controls()
         await self.command("POWER:ON" if self.pending_power else "POWER:OFF")
 
     def update_preview(self) -> None:
@@ -572,17 +584,20 @@ class Facilitator:
                 )
             else:
                 self.set_connection(self.connected_label, "connected")
-        power_known = synchronized
+        power_known = synchronized and not self.state.degraded
         if connected and self.status is not None:
             state = "on" if self.status.power else "off"
             power_label = "Turn display off" if self.status.power else "Turn display on"
         else:
             state = "unknown"
             power_label = "Display power unavailable"
-        self.power_button.classes(replace=f"power-button power-{state}")
+        pending = " power-pending" if self.pending_power is not None else ""
+        self.power_button.classes(replace=f"power-button power-{state}{pending}")
         self.power_button.props(f'aria-label="{power_label}"')
         self.power_tooltip.set_text(power_label)
-        self.power_button.set_enabled(power_known and not self.busy)
+        self.power_button.set_enabled(
+            power_known and not self.busy and self.pending_power is None
+        )
         for control in self.controls:
             control.set_enabled(synchronized and not self.busy)
         for control in (
@@ -603,6 +618,9 @@ class Facilitator:
     def clear_status(self) -> None:
         self.state.disconnect()
         self.pending_power = None
+        self.power_response_received = False
+        self.power_state_confirmed = False
+        self.power_reconciling = False
         self.summary.set_text("Connect to a display to see its status.")
         self.timer_status.set_text("Not connected")
         self.counter_status.set_text("Not connected")
@@ -613,13 +631,16 @@ class Facilitator:
         worker = self.worker
         snapshot = self.state.snapshot
         self.log.warning(
-            "ble_disconnect at=%.6f reason=%s %s queue_depth=%d revision=%s last_rx=%s",
+            "ble_disconnect at=%.6f category=remote_callback reason=%s %s queue_depth=%d "
+            "boot=%s revision=%s last_rx=%s reconciliation=%s",
             time.monotonic(),
             message,
             worker.diagnostic_context if worker else "session=- operation=- command=-",
             worker.queue_depth if worker else 0,
+            f"{snapshot.boot_id:08X}" if snapshot else "-",
             snapshot.revision if snapshot else "-",
             self.state.last_communication_at,
+            worker.reconciliation_pending if worker else False,
         )
         self.worker = None
         if worker is not None:
@@ -676,7 +697,7 @@ class Facilitator:
             info = await self.worker.execute("INFO", priority=0)
             if (
                 info.protocol_version != 2
-                or not {"EVENT", "REVISION"}.issubset(info.capabilities)
+                or not {"EVENT", "REVISION", "TXID"}.issubset(info.capabilities)
             ):
                 raise ProtocolIncompatible(
                     "This display firmware is incompatible. Install protocol v2 firmware."
@@ -691,6 +712,8 @@ class Facilitator:
             self.connected_label = f"Connected: {device.label}"
             self.set_connection(self.connected_label, "connected")
         except Exception as error:
+            self.log.warning("ble_connection_failed category=%s error=%s:%s",
+                             type(error).__name__, type(error).__name__, error)
             worker = self.worker
             self.worker = None
             if worker is not None:
@@ -707,6 +730,9 @@ class Facilitator:
         if self.busy:
             return
         self.busy = True
+        self.log.info("ble_disconnect category=user %s queue_depth=%d",
+                      self.worker.diagnostic_context if self.worker else "session=-",
+                      self.worker.queue_depth if self.worker else 0)
         self.update_controls()
         try:
             worker = self.worker
@@ -758,22 +784,17 @@ class Facilitator:
             )
             if accepted:
                 self.render_status(message.snapshot.status)
-                if (
-                    self.pending_power is not None
-                    and self.pending_power == message.snapshot.status.power
-                ):
+            if self.pending_power is not None and not self.state.degraded:
+                if message.kind == "STATUS" and self.power_reconciling:
                     self.pending_power = None
+                elif accepted:
+                    self.power_state_confirmed = (
+                        self.pending_power == message.snapshot.status.power
+                    )
+                    if self.power_response_received and self.power_state_confirmed:
+                        self.pending_power = None
             if self.state.reconciliation_required and self.worker is not None:
                 self.worker.request_reconciliation()
-        elif (
-            message.kind == "OK"
-            and message.command == "POWER"
-            and self.status is not None
-            and self.pending_power is not None
-        ):
-            expected = message.data.lower() == "on"
-            if self.status.power == expected:
-                self.pending_power = None
         self.update_preview()
         self.update_controls()
 
@@ -794,13 +815,17 @@ class Facilitator:
 
     def handle_worker_error(self, error: Exception) -> None:
         self.log.warning(
-            "ble_worker_error at=%.6f type=%s message=%s %s queue_depth=%d revision=%s",
+            "ble_worker_error at=%.6f type=%s message=%s %s queue_depth=%d boot=%s "
+            "revision=%s last_rx=%s reconciliation=%s",
             time.monotonic(),
             type(error).__name__,
             error,
             self.worker.diagnostic_context if self.worker else "session=- operation=- command=-",
             self.worker.queue_depth if self.worker else 0,
+            f"{self.state.snapshot.boot_id:08X}" if self.state.snapshot else "-",
             self.state.snapshot.revision if self.state.snapshot else "-",
+            self.state.last_communication_at,
+            self.worker.reconciliation_pending if self.worker else False,
         )
         if isinstance(error, CommandTimeout):
             self.state.degraded = True
@@ -810,7 +835,17 @@ class Facilitator:
             self.state.degraded = True
             self.state.error = str(error)
             self.state.reconciliation_required = True
-        if not isinstance(error, DeviceError):
+        if (
+            self.pending_power is not None and self.worker is not None
+            and self.worker.in_flight_command is not None
+            and self.worker.in_flight_command.upper().startswith("POWER:")
+        ):
+            self.power_reconciling = True
+            self.state.degraded = True
+            self.state.reconciliation_required = True
+        if isinstance(error, ValueError):
+            self.message.set_text("Bluetooth data error. Synchronizing…")
+        elif not isinstance(error, DeviceError):
             self.set_error(error)
         self.update_preview()
         self.update_controls()
@@ -843,18 +878,27 @@ class Facilitator:
         self.update_controls()
         try:
             await worker.execute(command)
+            if command.startswith("POWER:") and self.pending_power is not None:
+                self.power_response_received = True
+                if self.power_state_confirmed and not self.state.degraded:
+                    self.pending_power = None
+                else:
+                    self.power_reconciling = True
+                    worker.request_reconciliation()
         except Exception as error:
             if not self.transport.connected:
                 self.clear_status()
                 self.set_connection("Disconnected", "disconnected")
-            elif isinstance(error, DeviceError):
+            if command.startswith("POWER:") and self.pending_power is not None:
+                self.power_reconciling = True
+            if self.transport.connected:
                 worker.request_reconciliation()
-            elif isinstance(error, CommandTimeout):
-                self.state.degraded = True
-                self.state.error = str(error)
-            if command.startswith("POWER:"):
-                self.pending_power = None
-            self.set_error(error)
+                if isinstance(error, ValueError):
+                    self.message.set_text("Bluetooth data error. Synchronizing…")
+                else:
+                    self.set_error(error)
+            else:
+                self.message.set_text("Bluetooth connection lost.")
         finally:
             self.pending_commands = max(0, self.pending_commands - 1)
             self.update_controls()

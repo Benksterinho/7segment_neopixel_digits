@@ -9,6 +9,12 @@ NimBLEServer NimBLEDevice::server;
 NimBLEAdvertising NimBLEDevice::advertising;
 static uint32_t now_ms;
 static bool disconnect_on_delay;
+static unsigned disconnect_cleanups;
+static std::string received_command;
+static std::string rejected_command;
+static BLEManager* active_manager;
+static bool reconnect_during_command;
+static int stale_send_result;
 uint32_t millis() { return now_ms; }
 void delay(uint32_t duration) {
   now_ms += duration;
@@ -17,8 +23,20 @@ void delay(uint32_t duration) {
     NimBLEDevice::server.disconnect(1);
   }
 }
-bool CommandHandler::process_command(const char*) { return true; }
+CommandHandler::CommandHandler(DisplayController*, BLEManager*) {}
+bool CommandHandler::process_command(const char* line) {
+  received_command = line;
+  if (reconnect_during_command) {
+    reconnect_during_command = false;
+    NimBLEDevice::server.finishDisconnect();
+    NimBLEDevice::server.connect();
+    stale_send_result = active_manager->send_message("@24:PONG");
+  }
+  return true;
+}
 void CommandHandler::respond_error(const char*, const char*) {}
+void CommandHandler::respond_busy(const char* line) { rejected_command = line; }
+void CommandHandler::client_disconnected() { ++disconnect_cleanups; }
 
 int main() {
   BLEManager manager;
@@ -70,4 +88,35 @@ int main() {
   NimBLEDevice::server.finishDisconnect();
   NimBLEDevice::server.connect();
   assert(manager.send_message("PONG") == 5);
+
+  CommandHandler handler(nullptr, &manager);
+  manager.set_command_handler(&handler);
+  manager.update();
+  assert(disconnect_cleanups == 1);
+  NimBLECharacteristic& rx = NimBLEDevice::server.service.rx;
+  rx.write("@17:pow");
+  rx.write("er:off\r\n@18:STATUS\n");
+  manager.update();
+  assert(received_command == "@17:power:off");
+  manager.update();
+  assert(received_command == "@18:STATUS");
+  for (int i = 0; i < 8; ++i) rx.write("@1:PING\n");
+  rx.write("@4294967295:POWER:OFF\n");
+  manager.update();
+  assert(rejected_command == "@4294967295:");
+  rx.write("@23:partial");
+  NimBLEDevice::server.finishDisconnect(37);
+  NimBLEDevice::server.connect();
+  rx.write("@24:PING\n");
+  assert(Serial.output.find("reason=37 handle=1 boot=") != std::string::npos);
+  assert(Serial.output.find("queued=8 transmitting=0") != std::string::npos);
+  manager.update();
+  assert(disconnect_cleanups == 2);
+  manager.update();
+  assert(received_command == "@24:PING");
+  active_manager = &manager;
+  reconnect_during_command = true;
+  rx.write("@25:PING\n");
+  manager.update();
+  assert(stale_send_result == -1);
 }

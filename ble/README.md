@@ -44,6 +44,9 @@ For facilitator controls without typing commands, see the
 > verified over BLE. A subsequent notification-backpressure fix was uploaded
 > and passed 60 brightness/STATUS checks with LEDs disconnected. Physical LED
 > behavior and the full acceptance run after these updates remain unverified.
+> The TXID/disconnect changes build to 1,298,720 bytes, leaving 12,000 bytes
+> in the documented OTA slot. They have not yet been deployed or physically
+> validated.
 
 ## Configuration and build
 
@@ -104,6 +107,16 @@ newline-terminated text. Commands are case-insensitive. Responses are
 MODES, and asynchronous EVENT lines. Bluefruit app compatibility still needs
 hardware testing.
 
+Commands may optionally be prefixed with `@<id>:` where the decimal ID is
+1–4294967295, with no leading zeroes. A tagged command's response is prefixed
+with the same ID, for example `@17:POWER:OFF` produces
+`@17:OK:POWER:off`, and `@18:STATUS` produces `@18:STATUS:...`. Errors,
+INFO, MODES and PONG use the same prefix; EVENT is always untagged. Untagged
+commands retain the original responses for manual UART clients. Invalid IDs
+are rejected; queue overflow reports tagged `ERROR:COMMAND:BUSY` where the
+ID is valid. If even the bounded rejection queue fills, the client is
+disconnected rather than silently losing replies.
+
 For generic GATT clients, subscribe to notifications on the Nordic UART TX
 characteristic `6e400003-b5a3-f393-e0a9-e50e24dcca9e` and write commands to
 the RX characteristic `6e400002-b5a3-f393-e0a9-e50e24dcca9e`. RX supports
@@ -147,15 +160,15 @@ clears only the BLE settings namespace; it does not reboot the board.
 
 ### Protocol version 2 state events
 
-The Facilitator desktop requires protocol version 2 with `EVENT` and
-`REVISION` capabilities. Desktop and firmware must be upgraded together; a
-legacy device is reported as incompatible rather than silently falling back
+The Facilitator desktop requires protocol version 2 with `EVENT`, `REVISION`,
+and `TXID` capabilities. Desktop and firmware must be upgraded together; an
+older device is reported as incompatible rather than silently falling back
 to polling.
 
 Example INFO:
 
 ```text
-INFO:Device=BLE_7SEG_C3|Protocol=2|Capabilities=EVENT,REVISION|Boot=4A92C013
+@2:INFO:Device=BLE_7SEG_C3|Protocol=2|Capabilities=EVENT,REVISION,TXID|Boot=4A92C013
 ```
 
 STATUS and EVENT carry the same complete state fields. EVENT is emitted only
@@ -164,7 +177,7 @@ message every second. The desktop locally projects the running timer between
 state updates.
 
 ```text
-STATUS:4A92C013:42|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:RUNNING:DOWN:05:00|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off
+@3:STATUS:4A92C013:42|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:RUNNING:DOWN:05:00|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off
 EVENT:4A92C013:43|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:PAUSED:DOWN:04:52|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off
 ```
 
@@ -182,7 +195,11 @@ them from its main loop through a bounded queue. Replies and events are
 therefore sent from one owner context. The queue holds eight complete
 commands; overflow or an overlong command returns `ERROR:COMMAND:BUSY`.
 The Facilitator desktop likewise uses one outgoing worker; only one
-request/response transaction is in flight.
+request/response transaction is in flight. Its 32-bit transaction IDs are
+never reused during a desktop process, even across sessions; on exhaustion
+restart the desktop app. The transport clears buffered input before
+subscribing in a new session. Late replies are logged and discarded, never
+matched to a later request.
 Timeout does not prove a mutation failed: the desktop does not automatically
 replay it and instead reconciles with STATUS. A true BLE disconnect still
 requires manual reconnect.
@@ -191,7 +208,10 @@ requires manual reconnect.
 in dim red for up to 30 seconds; `DIAG:STOP` ends it earlier. The test
 requires power on, a mode other than OFF, nonzero brightness, and a stopped
 timer. It does not change saved display settings. Other control commands end
-the test, which also expires if the client disconnects.
+the test. A disconnect stops the test on the main loop, restores the normal
+display, and advances the state revision; the next STATUS reports
+`Diagnostic=off`. No disconnect event is sent to the departed client, and a
+normal running timer is not stopped.
 
 ### Manual counter
 

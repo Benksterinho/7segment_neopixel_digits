@@ -11,7 +11,8 @@
 #include <cctype>
 
 CommandHandler::CommandHandler(DisplayController* display, BLEManager* ble)
-    : _display(display), _ble(ble), _timer_direction(TIMER_DOWN), _timer_seconds(0) {
+    : _display(display), _ble(ble), _timer_direction(TIMER_DOWN), _timer_seconds(0),
+      _transaction_id(0) {
 }
 
 timer_direction_t CommandHandler::timer_direction() const { return _timer_direction; }
@@ -41,10 +42,47 @@ static uint8_t hex_value(char c) {
   return static_cast<uint8_t>(c <= '9' ? c - '0' : c - 'A' + 10);
 }
 
+static bool parse_transaction(const char*& line, uint32_t& id) {
+  id = 0;
+  if (*line != '@') return true;
+  const char* p = line + 1;
+  if (*p < '1' || *p > '9') return false;
+  uint32_t value = 0;
+  while (*p >= '0' && *p <= '9') {
+    const uint32_t digit = *p++ - '0';
+    if (value > (UINT32_MAX - digit) / 10) return false;
+    value = value * 10 + digit;
+  }
+  if (*p != ':') return false;
+  id = value;
+  line = p + 1;
+  return true;
+}
+
 bool CommandHandler::process_command(const char* line) {
   if (!line || strlen(line) == 0) {
     return false;
   }
+  if (!parse_transaction(line, _transaction_id)) {
+    respond_error("COMMAND", "Invalid transaction");
+    return false;
+  }
+  const bool result = _process_command(line);
+  _transaction_id = 0;
+  return result;
+}
+
+void CommandHandler::respond_busy(const char* line) {
+  if (!parse_transaction(line, _transaction_id)) _transaction_id = 0;
+  respond_error("COMMAND", "BUSY");
+  _transaction_id = 0;
+}
+
+void CommandHandler::client_disconnected() {
+  _display->stop_led_test();
+}
+
+bool CommandHandler::_process_command(const char* line) {
 
   // Parse command format: COMMAND:DATA
   char command[32] = {0};
@@ -136,6 +174,12 @@ bool CommandHandler::_handle_diagnostic(const char* data) {
 
 void CommandHandler::respond(const char* response) {
   if (_ble) {
+    char framed[400];
+    if (_transaction_id) {
+      snprintf(framed, sizeof(framed), "@%lu:%s",
+               static_cast<unsigned long>(_transaction_id), response);
+      response = framed;
+    }
     if (_ble->send_message(response) < 0) {
       Serial.println("ERROR: Failed to send BLE response");
     }
@@ -355,7 +399,7 @@ bool CommandHandler::_handle_ping(const char*) {
 void CommandHandler::_send_info_string() {
   char response[128];
   snprintf(response, sizeof(response),
-           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION|Boot=%08lX",
+           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION,TXID|Boot=%08lX",
            BLE_DEVICE_NAME, static_cast<unsigned long>(_ble->boot_id()));
   respond(response);
 }

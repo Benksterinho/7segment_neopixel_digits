@@ -48,7 +48,7 @@ int main() {
 
   response.clear();
   assert(commands.process_command("INFO"));
-  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION|Boot=4A92C013\n") !=
+  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION,TXID|Boot=4A92C013\n") !=
          std::string::npos);
   assert(commands.process_command("COLOR:FF00AA"));
   uint8_t red, green, blue;
@@ -67,6 +67,29 @@ int main() {
   response.clear();
   commands.publish_state_event();
   assert(response.find("EVENT:4A92C013:1|Device=") == 0);
+
+  response.clear();
+  assert(commands.process_command("@4294967295:power:off"));
+  assert(response == "@4294967295:OK:POWER:off\n");
+  response.clear();
+  assert(!commands.process_command("@17:power:invalid"));
+  assert(response == "@17:ERROR:POWER:Use on/off or 1/0\n");
+  response.clear();
+  assert(commands.process_command("@18:INFO"));
+  assert(response.find("@18:INFO:Device=") == 0);
+  response.clear();
+  assert(commands.process_command("@19:STATUS"));
+  assert(response.find("@19:STATUS:4A92C013:1|") == 0);
+  response.clear();
+  assert(commands.process_command("@20:PING"));
+  assert(response == "@20:PONG\n");
+  response.clear();
+  assert(!commands.process_command("@4294967296:POWER:ON"));
+  assert(response == "ERROR:COMMAND:Invalid transaction\n");
+  response.clear();
+  commands.respond_busy("@4294967295:POWER:ON");
+  assert(response == "@4294967295:ERROR:COMMAND:BUSY\n");
+  assert(commands.process_command("POWER:ON"));
 
   response.clear();
   assert(commands.process_command("DIAG:START"));

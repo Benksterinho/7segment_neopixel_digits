@@ -66,6 +66,11 @@ private:
     bool _initialized;
     std::atomic<bool> _connected;
     std::atomic<bool> _send_failed;
+    std::atomic<bool> _disconnect_pending;
+    std::atomic<bool> _transmitting;
+    std::atomic<uint32_t> _connection_generation;
+    uint32_t _command_generation;
+    bool _command_active;
 
     class ServerCallbacks;
     class RxCallbacks;
@@ -82,17 +87,22 @@ private:
     size_t _command_head;
     size_t _command_tail;
     size_t _command_count;
-    uint32_t _rejected_command_count;
+    char _rejected_commands[COMMAND_QUEUE_SIZE][13];
+    size_t _rejected_head;
+    size_t _rejected_tail;
+    size_t _rejected_command_count;
+    std::atomic<bool> _rejection_overflow;
     std::mutex _command_mutex;
     uint32_t _boot_id;
-    uint32_t _state_revision;
+    std::atomic<uint32_t> _state_revision;
 
     static void _on_connect();
-    static void _on_disconnect();
+    static void _on_disconnect(uint16_t handle, int reason);
     static void _on_rx_written(const uint8_t* value, size_t length);
     bool _enqueue_command(const char* command);
     bool _dequeue_command(char* command, size_t size);
-    bool _dequeue_rejected_command();
+    void _enqueue_rejected_command(const char* command);
+    bool _dequeue_rejected_command(char* command, size_t size);
 };
 
 #endif // BLE_MANAGER_H

@@ -55,10 +55,16 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fragmented_and_multiple_newline_messages_are_buffered(self):
         self.client.callback(None, bytearray(b"EVENT:1"))
-        self.client.callback(None, bytearray(b"\nOK:POWER:off\nSTATUS:2\n"))
+        self.client.callback(None, bytearray(b"\r\n@17:OK:POWER:off\nSTATUS:2\n"))
         self.assertEqual(await self.transport.next_message(), "EVENT:1")
-        self.assertEqual(await self.transport.next_message(), "OK:POWER:off")
+        self.assertEqual(await self.transport.next_message(), "@17:OK:POWER:off")
         self.assertEqual(await self.transport.next_message(), "STATUS:2")
+
+    async def test_multiple_large_complete_lines_in_one_notification(self):
+        line = "x" * 600
+        self.client.callback(None, bytearray(f"{line}\n{line}\n", "ascii"))
+        self.assertEqual(await self.transport.next_message(), line)
+        self.assertEqual(await self.transport.next_message(), line)
 
     async def test_invalid_utf8_and_oversized_buffer_are_reported(self):
         self.client.callback(None, bytearray(b"\xff\n"))
@@ -67,6 +73,14 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
 
         self.client.callback(None, bytearray(b"x" * 1025))
         with self.assertRaisesRegex(ValueError, "too long"):
+            await self.transport.next_message()
+
+    async def test_notification_callback_failure_is_reported(self):
+        with patch.object(self.transport, "_process_notification", side_effect=RuntimeError("boom")):
+            with self.assertLogs("ble_transport", level="ERROR") as logs:
+                self.client.callback(None, bytearray(b"data"))
+            self.assertIn("ble_notification_callback_failure", " ".join(logs.output))
+        with self.assertRaisesRegex(ValueError, "notification callback failed"):
             await self.transport.next_message()
 
     async def test_remote_disconnect_is_reported_and_clears_connection(self):

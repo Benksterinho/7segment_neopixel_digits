@@ -1,6 +1,6 @@
 """Commands and status parsing for the facilitator's BLE UART protocol."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 
@@ -40,6 +40,7 @@ class ProtocolMessage:
     protocol_version: int | None = None
     capabilities: frozenset[str] = frozenset()
     boot_id: int | None = None
+    transaction_id: int | None = None
 
 
 def parse_status(line: str) -> Status:
@@ -100,6 +101,14 @@ def parse_snapshot(line: str) -> DeviceSnapshot:
 
 
 def parse_message(line: str) -> ProtocolMessage:
+    if line.startswith("@"):
+        match = re.fullmatch(r"@([1-9][0-9]{0,9}):(.*)", line)
+        if not match or int(match.group(1)) > 0xFFFFFFFF:
+            raise ValueError(f"Malformed transaction ID: {line}")
+        message = parse_message(match.group(2))
+        if message.kind == "EVENT" or message.transaction_id is not None:
+            raise ValueError(f"Invalid tagged message: {line}")
+        return replace(message, raw=line, transaction_id=int(match.group(1)))
     if line.startswith("EVENT:"):
         return ProtocolMessage("EVENT", line, snapshot=parse_snapshot(line))
     if line.startswith("STATUS:"):

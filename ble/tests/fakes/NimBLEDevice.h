@@ -4,7 +4,10 @@
 #include <string>
 #include <vector>
 
-class NimBLEConnInfo {};
+class NimBLEConnInfo {
+public:
+  uint16_t getConnHandle() const { return 1; }
+};
 class NimBLEServer;
 class NimBLECharacteristic;
 
@@ -31,8 +34,15 @@ public:
   unsigned attempts = 0;
   unsigned fail_on_attempt = 0;
   std::vector<std::string> notifications;
-  void setCallbacks(NimBLECharacteristicCallbacks*) {}
-  std::string getValue() const { return {}; }
+  NimBLECharacteristicCallbacks* callbacks = nullptr;
+  std::string value;
+  void setCallbacks(NimBLECharacteristicCallbacks* callback) { callbacks = callback; }
+  std::string getValue() const { return value; }
+  void write(const std::string& data) {
+    value = data;
+    NimBLEConnInfo info;
+    callbacks->onWrite(this, info);
+  }
   bool notify(const uint8_t* data, size_t size) {
     ++attempts;
     if (attempts == fail_on_attempt) return false;
@@ -71,10 +81,10 @@ public:
     if (!defer_disconnect) finishDisconnect();
     return true;
   }
-  void finishDisconnect() {
+  void finishDisconnect(int reason = 0) {
     connected = false;
     NimBLEConnInfo info;
-    callbacks->onDisconnect(this, info, 0);
+    callbacks->onDisconnect(this, info, reason);
   }
   void connect() {
     connected = true;
