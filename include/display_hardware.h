@@ -14,7 +14,7 @@ constexpr char LAYOUT[] = "DD:D.D";
 constexpr uint8_t DIGIT_COUNT = 4;
 constexpr uint8_t PIXELS_PER_SEGMENT = 4;
 constexpr uint8_t PIXELS_PER_DOT = 1;
-constexpr uint8_t DOT_BRIGHTNESS_PERCENT = 110;
+constexpr uint8_t DOT_BRIGHTNESS_PERCENT = 100;
 constexpr uint16_t LED_COUNT = Modular7Segment::requiredLeds(
     LAYOUT, PIXELS_PER_SEGMENT, PIXELS_PER_DOT);
 

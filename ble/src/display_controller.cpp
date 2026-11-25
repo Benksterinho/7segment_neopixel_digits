@@ -13,9 +13,7 @@ namespace {
 constexpr uint8_t SHOW_SNAKE_ROUTE[] = {
     4, 5, 6, 0, 1, 3, 2,
     11, 12, 13, 7, 8, 10, 9,
-    28, 29,
     18, 19, 20, 14, 15, 17, 16,
-    30,
     25, 26, 27, 21, 22, 24, 23,
 };
 constexpr uint8_t SHOW_SNAKE_ROUTE_LENGTH =
@@ -23,29 +21,8 @@ constexpr uint8_t SHOW_SNAKE_ROUTE_LENGTH =
 constexpr uint16_t SHOW_DIGIT_OFFSETS[] = {0, 28, 58, 87};
 constexpr uint8_t SHOW_OUTER_SEGMENTS[] = {4, 5, 6, 0, 1, 3};
 constexpr uint8_t SHOW_RACE_SEGMENTS[] = {4, 5, 6, 0, 1, 3, 2};
-constexpr uint8_t SHOW_BRIGHTNESS_CAP = 102;
 constexpr uint32_t AUTO_EFFECT_DURATION_MS = 12000;
 constexpr uint8_t AUTO_EFFECT_COUNT = 5;
-
-uint32_t averageColor(uint32_t left, uint32_t right) {
-  const uint8_t red = static_cast<uint8_t>(
-      (((left >> 16) & 0xFF) + ((right >> 16) & 0xFF)) / 2);
-  const uint8_t green = static_cast<uint8_t>(
-      (((left >> 8) & 0xFF) + ((right >> 8) & 0xFF)) / 2);
-  const uint8_t blue = static_cast<uint8_t>(
-      ((left & 0xFF) + (right & 0xFF)) / 2);
-  return (static_cast<uint32_t>(red) << 16) |
-         (static_cast<uint32_t>(green) << 8) | blue;
-}
-
-uint8_t scaleDotChannel(uint8_t channel) {
-  const uint16_t scaled =
-      (static_cast<uint16_t>(channel) *
-           DisplayHardware::DOT_BRIGHTNESS_PERCENT +
-       50) /
-      100;
-  return scaled > 255 ? 255 : static_cast<uint8_t>(scaled);
-}
 }
 
 DisplayController::DisplayController()
@@ -515,10 +492,8 @@ bool DisplayController::_update_race(uint32_t now) {
 
 void DisplayController::_render_show(uint32_t now) {
   if (!_strip) return;
-  const uint8_t brightness =
-      _brightness < SHOW_BRIGHTNESS_CAP ? _brightness : SHOW_BRIGHTNESS_CAP;
-  _strip->setBrightness(brightness);
-  _last_brightness = brightness;
+  _strip->setBrightness(_brightness);
+  _last_brightness = _brightness;
   _show_frame_changed = false;
   _clear_show_frame();
 
@@ -552,11 +527,6 @@ void DisplayController::_render_show_rainbow() {
       _set_show_segment(digit, segment, colors[digit]);
     }
   }
-
-  const uint32_t colon = averageColor(colors[1], colors[2]);
-  _set_show_dot(0, colon);
-  _set_show_dot(1, colon);
-  _set_show_dot(2, averageColor(colors[2], colors[3]));
 }
 
 void DisplayController::_render_show_snake() {
@@ -586,12 +556,6 @@ void DisplayController::_render_show_spinner() {
     _set_show_segment(digit, SHOW_OUTER_SEGMENTS[tail],
                       _scale_color(color, 64));
   }
-  const uint32_t punctuation = _strip->Color(32, 90, 150);
-  if ((_show_position & 1) == 0) {
-    _set_show_dot(0, punctuation);
-    _set_show_dot(1, punctuation);
-  }
-  if (_show_position == 3) _set_show_dot(2, punctuation);
 }
 
 void DisplayController::_render_show_spark() {
@@ -624,10 +588,6 @@ void DisplayController::_render_show_race(uint32_t now) {
               ? _strip->Color(255, 255, 255) : color);
     }
   }
-  const uint32_t accent = _strip->Color(32, 80, 120);
-  _set_show_dot(0, accent);
-  _set_show_dot(1, accent);
-  if ((now / 250) & 1) _set_show_dot(2, accent);
 }
 
 void DisplayController::_reset_show_effect(uint32_t now) {
@@ -680,29 +640,10 @@ void DisplayController::_set_show_segment(uint8_t digit, uint8_t segment,
   }
 }
 
-void DisplayController::_set_show_dot(uint8_t dot, uint32_t color) {
-  const uint16_t index = dot < 2
-      ? static_cast<uint16_t>(56 + dot)
-      : (dot == 2 ? 86 : DisplayHardware::LED_COUNT);
-  if (index >= DisplayHardware::LED_COUNT) return;
-  const uint32_t scaled = _strip->Color(
-      scaleDotChannel(static_cast<uint8_t>((color >> 16) & 0xFF)),
-      scaleDotChannel(static_cast<uint8_t>((color >> 8) & 0xFF)),
-      scaleDotChannel(static_cast<uint8_t>(color & 0xFF)));
-  if (_strip->getPixelColor(index) != scaled) {
-    _strip->setPixelColor(index, scaled);
-    _show_frame_changed = true;
-  }
-}
-
 void DisplayController::_set_show_path_cell(uint8_t position,
                                             uint32_t color) {
   if (position < 28) {
     _set_show_segment(position / 7, position % 7, color);
-  } else if (position < 30) {
-    _set_show_dot(static_cast<uint8_t>(position - 28), color);
-  } else if (position == 30) {
-    _set_show_dot(2, color);
   }
 }
 

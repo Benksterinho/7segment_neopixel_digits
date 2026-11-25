@@ -74,7 +74,7 @@ int main() {
   assert(allPixelsAre(107, 115, frame_color));
 
   const uint32_t digit_color = Adafruit_NeoPixel::last->Color(100, 50, 25);
-  const uint32_t dot_color = Adafruit_NeoPixel::last->Color(110, 55, 28);
+  const uint32_t dot_color = Adafruit_NeoPixel::last->Color(100, 50, 25);
   renderer.printString("88:8.8", digit_color);
   assert(allPixelsAre(0, 56, digit_color));
   assert(allPixelsAre(56, 58, dot_color));
@@ -82,7 +82,7 @@ int main() {
   assert(allPixelsAre(86, 87, dot_color));
   assert(allPixelsAre(87, 115, digit_color));
   renderer.printString("88:8.8", Adafruit_NeoPixel::last->Color(255, 200, 100));
-  const uint32_t clipped_dot_color = Adafruit_NeoPixel::last->Color(255, 220, 110);
+  const uint32_t clipped_dot_color = Adafruit_NeoPixel::last->Color(255, 200, 100);
   assert(allPixelsAre(56, 58, clipped_dot_color));
   assert(allPixelsAre(86, 87, clipped_dot_color));
 
@@ -179,9 +179,9 @@ int main() {
   display.update();
   assert(Adafruit_NeoPixel::last->brightness == 32);
   assert(allPixelsAre(0, 56, 0x640000));
-  assert(allPixelsAre(56, 58, 0x6e0000));
+  assert(allPixelsAre(56, 58, 0x640000));
   assert(allPixelsAre(58, 86, 0x640000));
-  assert(allPixelsAre(86, 87, 0x6e0000));
+  assert(allPixelsAre(86, 87, 0x640000));
   assert(allPixelsAre(87, 115, 0x640000));
   assert(display.get_mode() == MODE_COUNTER);
   assert(display.get_brightness() == 179);
@@ -216,14 +216,17 @@ int main() {
   now_ms += 33;
   display.update();
   assert(display.get_mode() == MODE_COUNTER);
-  assert(Adafruit_NeoPixel::last->brightness == 102);
+  assert(Adafruit_NeoPixel::last->brightness == 255);
   for (uint16_t pixel = 0; pixel < 56; ++pixel) {
     assert(Adafruit_NeoPixel::last->pixels[pixel] != 0);
   }
-  assert(Adafruit_NeoPixel::last->pixels[56] != 0);
-  assert(Adafruit_NeoPixel::last->pixels[57] != 0);
-  assert(Adafruit_NeoPixel::last->pixels[86] != 0);
-  for (uint16_t pixel = 58; pixel < DisplayHardware::LED_COUNT; ++pixel) {
+  assert(Adafruit_NeoPixel::last->pixels[56] == 0);
+  assert(Adafruit_NeoPixel::last->pixels[57] == 0);
+  assert(Adafruit_NeoPixel::last->pixels[86] == 0);
+  for (uint16_t pixel = 58; pixel < 86; ++pixel) {
+    assert(Adafruit_NeoPixel::last->pixels[pixel] != 0);
+  }
+  for (uint16_t pixel = 87; pixel < DisplayHardware::LED_COUNT; ++pixel) {
     assert(Adafruit_NeoPixel::last->pixels[pixel] != 0);
   }
   const unsigned int first_rainbow_frame = Adafruit_NeoPixel::last->show_count;
@@ -250,8 +253,11 @@ int main() {
     now_ms += 33;
     display.update();
     assert(display.get_mode() == MODE_COUNTER);
-    assert(Adafruit_NeoPixel::last->brightness == 102);
+    assert(Adafruit_NeoPixel::last->brightness == 255);
     assert(Adafruit_NeoPixel::last->pixels.size() == DisplayHardware::LED_COUNT);
+    assert(Adafruit_NeoPixel::last->pixels[56] == 0);
+    assert(Adafruit_NeoPixel::last->pixels[57] == 0);
+    assert(Adafruit_NeoPixel::last->pixels[86] == 0);
   }
   assert(display.get_show_mode() == SHOW_AUTO);
   const auto auto_rainbow_frame = Adafruit_NeoPixel::last->pixels;

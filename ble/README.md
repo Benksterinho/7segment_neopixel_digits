@@ -73,8 +73,9 @@ edit it instead of overwriting it.
   layout is `DD:D.D`: four seven-segment digits (28 segments), a two-dot
   colon, and one decimal point between digits three and four. At four LEDs per
   segment and one LED per dot, this requires 115 LEDs; the count is calculated
-  from the layout. Inline per-module pixel counts are supported; compile-time
-  validation requires the punctuation and digit positions used by both firmwares.
+  from the layout. Punctuation LEDs use 100% brightness scaling in all modes.
+  Inline per-module pixel counts are supported; compile-time validation requires
+  the punctuation and digit positions used by both firmwares.
 - The default data pin is GPIO 27 for the Wemos board. The C3 PlatformIO
   environments override it with GPIO 4. Do not define separate layout, LED
   count, or data-pin overrides in `ble_config.h`.
@@ -201,6 +202,8 @@ with a short geometric tail), Spinner (phase-offset outer-segment wave), Spark
 (bounded short-lived segment lights), Race (four digits compete to complete),
 or Auto Show (cycles through those five effects in order, about 12 seconds per
 effect). The effects use fixed defaults and require no extra libraries.
+Showcase effects render only the four digits; colon and decimal-point LEDs stay
+off.
 
 Show is a temporary rendering overlay. A running timer continues in the
 background; `SHOW:STOP` restores the current underlying mode and timer value.
@@ -208,8 +211,8 @@ Accepted normal state-changing commands end Show; read-only queries and
 rejected commands do not. Counter operations select Counter when they preempt
 Show. `POWER:OFF` stops Show and blanks the LEDs without stopping or resetting
 the timer/counter/clock; `POWER:ON` restores the normal display. The effects
-respect configured brightness with a temporary cap of 102/255 (about 40%);
-they do not alter the saved normal brightness.
+respect the configured brightness up to 255/255 and do not alter the saved
+normal brightness.
 
 An accepted LED diagnostic takes over rendering. Show continues during OTA
 CONNECTING/READY for coexistence testing, and stops when OTA enters UPDATING.

@@ -192,7 +192,6 @@ private:
     uint32_t _next_show_random();
     void _clear_show_frame();
     void _set_show_segment(uint8_t digit, uint8_t segment, uint32_t color);
-    void _set_show_dot(uint8_t dot, uint32_t color);
     void _set_show_path_cell(uint8_t position, uint32_t color);
     uint32_t _show_wheel_color(uint16_t hue) const;
     static uint32_t _scale_color(uint32_t color, uint8_t scale);
