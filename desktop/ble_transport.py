@@ -112,7 +112,13 @@ class BleTransport:
             self._buffer.clear()
             while not self._messages.empty():
                 self._messages.get_nowait()
-            await client.start_notify(TX_UUID, self._notification)
+            # A stale client's subscription can outlive a lost connection and
+            # would otherwise feed duplicate chunks into this buffer.
+            def notify(sender: object, data: bytearray, owner=client) -> None:
+                if owner is self._client:
+                    self._notification(sender, data)
+
+            await client.start_notify(TX_UUID, notify)
             if not client.is_connected:
                 raise ConnectionLost("Bluetooth connection lost during setup.")
         except (Exception, asyncio.CancelledError):

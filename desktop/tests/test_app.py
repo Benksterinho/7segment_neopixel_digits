@@ -7,7 +7,7 @@ from app import Facilitator
 from ble_transport import DeviceError
 from command_queue import CommandTimeout
 from device_state import DeviceState
-from protocol import parse_message, parse_snapshot
+from protocol import parse_message, parse_snapshot, show_command
 
 
 STATUS = (
@@ -45,11 +45,13 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.app.connected_label = "Connected: test display"
         self.app.devices = []
         self.app.controls = [MagicMock()]
+        self.app.show_controls = [MagicMock()]
+        self.app.show_supported = True
         for name in (
             "connection", "connection_dot", "power_button", "power_tooltip",
             "message", "summary", "preview_value", "preview_label",
             "brightness_label", "color_hex", "timer_status", "counter_status",
-            "display_status", "scan_button", "device_select", "connect_button",
+            "display_status", "show_status", "scan_button", "device_select", "connect_button",
             "disconnect_button", "timer_direction", "minutes", "seconds",
             "counter_direction", "endpoint", "color", "brightness",
         ):
@@ -60,6 +62,29 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.app.worker.execute.assert_awaited_once_with("COUNTER:NEXT")
         self.app.transport.send.assert_not_called()
         self.assertEqual(self.app.pending_commands, 0)
+
+    async def test_show_command_uses_worker_and_preview_uses_authoritative_effect(self):
+        self.app.worker.execute.return_value = parse_message("OK:SHOW:RAINBOW")
+        await self.app.command(show_command("RAINBOW"))
+        self.app.worker.execute.assert_awaited_once_with("SHOW:RAINBOW")
+
+        event = (
+            STATUS.replace("STATUS:", "EVENT:").replace(":1|", ":2|")
+            + "|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=SNAKE"
+        )
+        self.app.handle_message(parse_message(event))
+        self.app.update_preview()
+        self.app.preview_value.set_text.assert_called_with("SHOW")
+        self.app.preview_label.set_text.assert_called_with("SHOW MODE · SNAKE")
+        self.app.show_status.set_text.assert_called_with("Show mode: SNAKE")
+
+    async def test_show_controls_require_firmware_capability(self):
+        self.app.show_supported = False
+        self.app.update_controls()
+        self.app.show_controls[0].set_enabled.assert_called_with(False)
+        self.app.show_status.set_text.assert_called_with(
+            "Show Mode unavailable on this firmware"
+        )
 
     async def test_ota_control_uses_normal_worker_and_waits_for_state(self):
         await self.app.toggle_ota()

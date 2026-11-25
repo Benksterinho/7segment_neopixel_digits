@@ -72,6 +72,9 @@ public:
      * Get current mode
      */
     ble_display_mode_t get_mode() const;
+    bool set_show_mode(ble_show_mode_t mode);
+    ble_show_mode_t get_show_mode() const;
+    const char* get_show_mode_string() const;
 
     /**
      * Increment counter by specified amount
@@ -146,6 +149,21 @@ private:
     bool _power_on;
     uint32_t _last_update_ms;
     TimerManager* _timer;
+    ble_show_mode_t _show_mode;
+    uint32_t _show_started_ms;
+    uint32_t _show_next_frame_ms;
+    uint32_t _show_prng;
+    uint16_t _show_hue;
+    uint8_t _show_position;
+    uint8_t _show_auto_index;
+    uint8_t _show_winner;
+    uint8_t _show_winner_flash;
+    uint8_t _show_sparks_position[3];
+    uint8_t _show_sparks_life[3];
+    uint8_t _show_race_progress[4];
+    uint32_t _show_race_next_ms[4];
+    uint32_t _show_winner_started_ms;
+    bool _show_frame_changed;
     std::atomic<bool> _led_test_active;
     std::atomic<uint32_t> _led_test_started_ms;
     char _last_text[7];
@@ -162,6 +180,22 @@ private:
     void _render_counter();
     void _render_timer();     // Phase 2
     void _render_off();
+    void _update_show(uint32_t now);
+    bool _update_race(uint32_t now);
+    void _render_show(uint32_t now);
+    void _render_show_rainbow();
+    void _render_show_snake();
+    void _render_show_spinner();
+    void _render_show_spark();
+    void _render_show_race(uint32_t now);
+    void _reset_show_effect(uint32_t now);
+    uint32_t _next_show_random();
+    void _clear_show_frame();
+    void _set_show_segment(uint8_t digit, uint8_t segment, uint32_t color);
+    void _set_show_dot(uint8_t dot, uint32_t color);
+    void _set_show_path_cell(uint8_t position, uint32_t color);
+    uint32_t _show_wheel_color(uint16_t hue) const;
+    static uint32_t _scale_color(uint32_t color, uint8_t scale);
 
 };
 

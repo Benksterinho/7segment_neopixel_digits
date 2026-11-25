@@ -43,7 +43,7 @@ public:
     NimBLEConnInfo info;
     callbacks->onWrite(this, info);
   }
-  bool notify(const uint8_t* data, size_t size) {
+  bool notify(const uint8_t* data, size_t size, uint16_t = 0xFFFF) {
     ++attempts;
     if (attempts == fail_on_attempt) return false;
     if (failures != 0) {

@@ -80,12 +80,14 @@ private:
     bool _handle_mode(const char* data);
     bool _handle_counter(const char* data);
     bool _handle_power(const char* data);
+    bool _handle_show(const char* data);
     bool _handle_info(const char* data);
     bool _handle_modes(const char* data);
     bool _handle_status(const char* data);
     bool _handle_sync_time(const char* data);
     bool _handle_reset(const char* data);
     bool _handle_ping(const char* data);
+    bool _handle_diaglog(const char* data);
     bool _handle_timer(const char* data);      // Phase 2
     bool _handle_diagnostic(const char* data);
     bool _handle_ota(const char* data);        // Phase 2

@@ -2,7 +2,7 @@ import unittest
 
 from protocol import (
     brightness_command, brightness_percent, color_command, counter_start, parse_message,
-    parse_snapshot, parse_status, timer_start,
+    parse_snapshot, parse_status, show_command, timer_start,
 )
 
 
@@ -65,6 +65,17 @@ class ProtocolTests(unittest.TestCase):
 
         legacy = parse_snapshot(STATUS_V2)
         self.assertEqual(legacy.status.ota_state, "OFF")
+        self.assertEqual(legacy.status.show_mode, "OFF")
+
+    def test_v2_snapshot_parses_show_state_and_rejects_unknown_effect(self):
+        show_status = STATUS_V2 + (
+            "|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=RACE"
+        )
+        self.assertEqual(parse_snapshot(show_status).status.show_mode, "RACE")
+        with self.assertRaises(ValueError):
+            parse_snapshot(show_status.replace("Show=RACE", "Show=UNKNOWN"))
+        with self.assertRaises(ValueError):
+            parse_snapshot(show_status.replace("Show=RACE", "Effect=RACE"))
 
     def test_v2_snapshot_rejects_bad_ota_state(self):
         ota_status = STATUS_V2.replace(
@@ -82,6 +93,12 @@ class ProtocolTests(unittest.TestCase):
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 parse_snapshot(line)
+
+    def test_diaglog_message_is_parsed_with_transaction_id(self):
+        message = parse_message("@7:DIAGLOG:Reset=BROWNOUT|Disc=2")
+        self.assertEqual(message.kind, "DIAGLOG")
+        self.assertEqual(message.transaction_id, 7)
+        self.assertEqual(message.data, "Reset=BROWNOUT|Disc=2")
 
     def test_tagged_response_parsing_and_invalid_ids(self):
         for line in ("OK:POWER:off", "ERROR:POWER:bad", "PONG", STATUS_V2):
@@ -129,6 +146,13 @@ class ProtocolTests(unittest.TestCase):
         for value in (-1, 256):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 brightness_percent(value)
+
+    def test_show_command_validation(self):
+        for effect in ("RAINBOW", "SNAKE", "SPINNER", "SPARK", "RACE", "AUTO", "STOP"):
+            with self.subTest(effect=effect):
+                self.assertEqual(show_command(effect), f"SHOW:{effect}")
+        with self.assertRaises(ValueError):
+            show_command("UNKNOWN")
 
 
 if __name__ == "__main__":

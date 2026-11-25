@@ -3,6 +3,7 @@
 #include "command_handler.h"
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <esp_attr.h>
 #include <esp_system.h>
 #include <cstring>
 #include <mutex>
@@ -13,9 +14,36 @@
 
 static BLEManager* g_ble_manager = nullptr;
 
+namespace {
+constexpr uint32_t DIAG_MAGIC = 0xD1A60001;
+// Survives software, watchdog and brownout resets; cleared on power-on.
+struct Diagnostics {
+  uint32_t magic;
+  uint32_t last_uptime_s;
+  int32_t last_reason;
+  uint16_t disconnects;
+  uint16_t notify_failures;
+};
+RTC_NOINIT_ATTR Diagnostics g_diag;
+const char* g_reset_name = "OTHER";
+
+const char* resetName(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "POWERON";
+    case ESP_RST_SW: return "SW";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_INT_WDT: return "INT_WDT";
+    case ESP_RST_TASK_WDT: return "TASK_WDT";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    default: return "OTHER";
+  }
+}
+}
+
 class BLEManager::ServerCallbacks : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer*, NimBLEConnInfo&) override {
-    BLEManager::_on_connect();
+  void onConnect(NimBLEServer*, NimBLEConnInfo& info) override {
+    BLEManager::_on_connect(info.getConnHandle());
   }
 
   void onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int reason) override {
@@ -32,7 +60,7 @@ class BLEManager::RxCallbacks : public NimBLECharacteristicCallbacks {
 };
 
 BLEManager::BLEManager()
-    : _initialized(false), _connected(false), _send_failed(false),
+    : _initialized(false), _connected(false), _conn_handle(0xFFFF), _send_failed(false),
       _disconnect_pending(false), _transmitting(false), _connection_generation(0),
       _command_generation(0), _command_active(false), _server(nullptr),
       _uart_rx(nullptr), _uart_tx(nullptr), _handler(nullptr),
@@ -59,6 +87,11 @@ bool BLEManager::begin() {
     return false;
   }
   _boot_id = esp_random();
+  const esp_reset_reason_t reset = esp_reset_reason();
+  g_reset_name = resetName(reset);
+  if (reset == ESP_RST_POWERON || g_diag.magic != DIAG_MAGIC) {
+    g_diag = Diagnostics{DIAG_MAGIC, 0, 0, 0, 0};
+  }
   _state_revision = 0;
 
   _server = NimBLEDevice::createServer();
@@ -153,6 +186,16 @@ bool BLEManager::is_connected() const {
   return _connected.load() && !_send_failed.load();
 }
 
+void BLEManager::diagnostics(char* out, size_t size) const {
+  snprintf(out, size,
+           "DIAGLOG:Reset=%s|Disc=%u|LastReason=%ld|NotifyFail=%u|Uptime=%lu|Peers=%u",
+           g_reset_name, static_cast<unsigned>(g_diag.disconnects),
+           static_cast<long>(g_diag.last_reason),
+           static_cast<unsigned>(g_diag.notify_failures),
+           static_cast<unsigned long>(g_diag.last_uptime_s),
+           static_cast<unsigned>(_server ? _server->getPeerDevices().size() : 0));
+}
+
 uint32_t BLEManager::boot_id() const {
   return _boot_id;
 }
@@ -220,6 +263,7 @@ int BLEManager::send_message(const char* message) {
     ~Sending() { active = false; }
   } sending(_transmitting);
   const uint32_t generation = _command_active ? _command_generation : _connection_generation.load();
+  const uint16_t handle = _conn_handle;
   const size_t length = strlen(message);
   const size_t frame_length = length + 1;
   size_t sent = 0;
@@ -234,10 +278,11 @@ int BLEManager::send_message(const char* message) {
     const uint32_t started = millis();
     while (true) {
       if (!_connected || _connection_generation.load() != generation) return -1;
-      if (_uart_tx->notify(chunk, chunk_size)) break;
+      if (_uart_tx->notify(chunk, chunk_size, handle)) break;
       if (millis() - started >= 100) {
         Serial.println("ERROR: BLE notification timed out; disconnecting client");
         _send_failed = true;
+        ++g_diag.notify_failures;
         if (_server) {
           for (const auto peer : _server->getPeerDevices()) {
             if (!_server->disconnect(peer)) {
@@ -265,8 +310,15 @@ void BLEManager::stop() {
   }
 }
 
-void BLEManager::_on_connect() {
+void BLEManager::_on_connect(uint16_t handle) {
   if (g_ble_manager) {
+    g_ble_manager->_conn_handle = handle;
+    // Notifications go to every connected peer, so drop stale connections.
+    if (g_ble_manager->_server) {
+      for (const auto peer : g_ble_manager->_server->getPeerDevices()) {
+        if (peer != handle) g_ble_manager->_server->disconnect(peer);
+      }
+    }
     g_ble_manager->_send_failed = false;
     g_ble_manager->_line_length = 0;
     g_ble_manager->_line_overflow = false;
@@ -290,6 +342,9 @@ void BLEManager::_on_connect() {
 
 void BLEManager::_on_disconnect(uint16_t handle, int reason) {
   if (g_ble_manager) {
+    ++g_diag.disconnects;
+    g_diag.last_reason = reason;
+    g_diag.last_uptime_s = millis() / 1000;
     g_ble_manager->_connected = false;
     g_ble_manager->_disconnect_pending = true;
     g_ble_manager->_line_length = 0;

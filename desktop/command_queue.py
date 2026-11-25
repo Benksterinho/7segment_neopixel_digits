@@ -405,19 +405,20 @@ class CommandWorker:
     @staticmethod
     def _expected_kind(command: str) -> str:
         command = command.upper()
-        if command in ("STATUS", "INFO", "PING", "MODES"):
+        if command in ("STATUS", "INFO", "PING", "MODES", "DIAGLOG"):
             return {
                 "STATUS": "STATUS",
                 "INFO": "INFO",
                 "PING": "PONG",
                 "MODES": "MODES",
+                "DIAGLOG": "DIAGLOG",
             }[command]
         return "OK/ERROR"
 
     @staticmethod
     def _retry_safe(command: str) -> bool:
         name, _, data = command.partition(":")
-        if name in ("STATUS", "INFO", "PING", "MODES"):
+        if name in ("STATUS", "INFO", "PING", "MODES", "DIAGLOG"):
             return True
         if command == "TIMER:STATUS":
             return True

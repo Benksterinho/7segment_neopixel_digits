@@ -83,6 +83,18 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "notification callback failed"):
             await self.transport.next_message()
 
+    async def test_stale_client_notifications_are_ignored(self):
+        stale_callback = self.client.callback
+        self.client.is_connected = False
+        self.client.disconnected_callback(self.client)
+        with self.assertRaises(ConnectionLost):
+            await self.transport.next_message()
+        await self.transport.connect(Device("test", BLEDevice("test", "test", {})))
+        stale_callback(None, bytearray(b"PONG\n"))
+        self.transport._client.callback(None, bytearray(b"PONG\n"))
+        self.assertEqual(await self.transport.next_message(), "PONG")
+        self.assertTrue(self.transport._messages.empty())
+
     async def test_remote_disconnect_is_reported_and_clears_connection(self):
         self.client.is_connected = False
         self.client.disconnected_callback(self.client)

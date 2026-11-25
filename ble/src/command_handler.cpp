@@ -123,44 +123,64 @@ bool CommandHandler::_process_command(const char* line) {
 
   if (strcmp(command, "DIAG") != 0 && strcmp(command, "STATUS") != 0 &&
       strcmp(command, "INFO") != 0 && strcmp(command, "MODES") != 0 &&
-      strcmp(command, "PING") != 0 &&
+      strcmp(command, "PING") != 0 && strcmp(command, "DIAGLOG") != 0 &&
       !(strcmp(command, "TIMER") == 0 && strcmp(data, "STATUS") == 0)) {
     _display->stop_led_test();
   }
 
-  // Dispatch command
+  const bool show_active = _display->get_show_mode() != SHOW_OFF;
+  bool handled;
   if (strcmp(command, "COLOR") == 0) {
-    return _handle_color(data);
+    handled = _handle_color(data);
   } else if (strcmp(command, "BRIGHT") == 0) {
-    return _handle_brightness(data);
+    handled = _handle_brightness(data);
   } else if (strcmp(command, "MODE") == 0) {
-    return _handle_mode(data);
+    handled = _handle_mode(data);
   } else if (strcmp(command, "COUNTER") == 0) {
-    return _handle_counter(data);
+    handled = _handle_counter(data);
   } else if (strcmp(command, "POWER") == 0) {
-    return _handle_power(data);
+    handled = _handle_power(data);
+  } else if (strcmp(command, "SHOW") == 0) {
+    handled = _handle_show(data);
   } else if (strcmp(command, "INFO") == 0) {
-    return _handle_info(data);
+    handled = _handle_info(data);
   } else if (strcmp(command, "MODES") == 0) {
-    return _handle_modes(data);
+    handled = _handle_modes(data);
   } else if (strcmp(command, "STATUS") == 0) {
-    return _handle_status(data);
+    handled = _handle_status(data);
   } else if (strcmp(command, "SYNC_TIME") == 0) {
-    return _handle_sync_time(data);
+    handled = _handle_sync_time(data);
   } else if (strcmp(command, "RESET") == 0) {
-    return _handle_reset(data);
+    handled = _handle_reset(data);
+  } else if (strcmp(command, "DIAGLOG") == 0) {
+    handled = _handle_diaglog(data);
   } else if (strcmp(command, "PING") == 0) {
-    return _handle_ping(data);
+    handled = _handle_ping(data);
   } else if (strcmp(command, "TIMER") == 0) {
-    return _handle_timer(data);
+    handled = _handle_timer(data);
   } else if (strcmp(command, "DIAG") == 0) {
-    return _handle_diagnostic(data);
+    handled = _handle_diagnostic(data);
   } else if (strcmp(command, "OTA") == 0) {
-    return _handle_ota(data);
+    handled = _handle_ota(data);
   } else {
     respond_error(command, "Unknown command");
     return false;
   }
+
+  if (handled && show_active) {
+    const bool normal_mutation =
+        strcmp(command, "COLOR") == 0 || strcmp(command, "BRIGHT") == 0 ||
+        strcmp(command, "MODE") == 0 || strcmp(command, "COUNTER") == 0 ||
+        strcmp(command, "POWER") == 0 ||
+        (strcmp(command, "TIMER") == 0 && strcmp(data, "STATUS") != 0) ||
+        strcmp(command, "SYNC_TIME") == 0 || strcmp(command, "RESET") == 0 ||
+        (strcmp(command, "DIAG") == 0 && strcmp(data, "START") == 0);
+    if (normal_mutation) {
+      if (strcmp(command, "COUNTER") == 0) _display->set_mode(MODE_COUNTER);
+      _display->set_show_mode(SHOW_OFF);
+    }
+  }
+  return handled;
 }
 
 void CommandHandler::publish_state_event() {
@@ -352,6 +372,38 @@ bool CommandHandler::_handle_power(const char* data) {
   }
 }
 
+bool CommandHandler::_handle_show(const char* data) {
+  ble_show_mode_t mode;
+  if (strcmp(data, "STOP") == 0) {
+    mode = SHOW_OFF;
+  } else if (strcmp(data, "RAINBOW") == 0) {
+    mode = SHOW_RAINBOW;
+  } else if (strcmp(data, "SNAKE") == 0) {
+    mode = SHOW_SNAKE;
+  } else if (strcmp(data, "SPINNER") == 0) {
+    mode = SHOW_SPINNER;
+  } else if (strcmp(data, "SPARK") == 0) {
+    mode = SHOW_SPARK;
+  } else if (strcmp(data, "RACE") == 0) {
+    mode = SHOW_RACE;
+  } else if (strcmp(data, "AUTO") == 0) {
+    mode = SHOW_AUTO;
+  } else {
+    respond_error("SHOW", "Use RAINBOW, SNAKE, SPINNER, SPARK, RACE, AUTO, or STOP");
+    return false;
+  }
+  if (!_display->is_power_on() && mode != SHOW_OFF) {
+    respond_error("SHOW", "Display power is off");
+    return false;
+  }
+  if (!_display->set_show_mode(mode)) {
+    respond_error("SHOW", "Invalid effect");
+    return false;
+  }
+  respond_ok("SHOW", _display->get_show_mode_string());
+  return true;
+}
+
 bool CommandHandler::_handle_info(const char*) {
   _send_info_string();
   return true;
@@ -406,6 +458,13 @@ bool CommandHandler::_handle_reset(const char*) {
   return true;
 }
 
+bool CommandHandler::_handle_diaglog(const char*) {
+  char response[96];
+  _ble->diagnostics(response, sizeof(response));
+  respond(response);
+  return true;
+}
+
 bool CommandHandler::_handle_ping(const char*) {
   respond("PONG");
   return true;
@@ -414,7 +473,7 @@ bool CommandHandler::_handle_ping(const char*) {
 void CommandHandler::_send_info_string() {
   char response[128];
   snprintf(response, sizeof(response),
-           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA|Boot=%08lX",
+           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW|Boot=%08lX",
            BLE_DEVICE_NAME, static_cast<unsigned long>(_ble->boot_id()));
   respond(response);
 }
@@ -431,7 +490,7 @@ void CommandHandler::_send_snapshot(const char* message_type) {
   snprintf(
       body, sizeof(body),
       "%s|%s|CounterDirection=%s|CounterTarget=%u|TimerSetting=%s:%lu"
-      "|Clock=%s|Diagnostic=%s|OTA=%s|OTA_IP=%s|OTA_ERROR=%s",
+      "|Clock=%s|Diagnostic=%s|OTA=%s|OTA_IP=%s|OTA_ERROR=%s|Show=%s",
       display_fields, timer, _display->counter_counts_up() ? "UP" : "DOWN",
       _display->counter_target(), _timer_direction == TIMER_UP ? "UP" : "DOWN",
       static_cast<unsigned long>(_timer_seconds),
@@ -442,7 +501,8 @@ void CommandHandler::_send_snapshot(const char* message_type) {
       _ota_state == OTA_UPDATING ? "UPDATING" :
       _ota_state == OTA_ERROR ? "ERROR" : "OFF",
       _ota_ip[0] ? _ota_ip : "none",
-      _ota_error[0] ? _ota_error : "none");
+      _ota_error[0] ? _ota_error : "none",
+      _display->get_show_mode_string());
   snprintf(response, sizeof(response), "%s:%08lX:%lu|%s", message_type,
            static_cast<unsigned long>(_ble->boot_id()),
            static_cast<unsigned long>(_ble->state_revision()), body);

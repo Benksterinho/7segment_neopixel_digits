@@ -48,6 +48,19 @@ For facilitator controls without typing commands, see the
 > in the documented OTA slot. They have not yet been deployed or physically
 > validated.
 
+> **Show Mode build:** `.venv/bin/pio run -e c3_supermini_ble` succeeds with
+> all five effects and Auto Show. The generated `firmware.bin` is **1,306,144
+> bytes** against the documented **1,310,720-byte** OTA slot, leaving **4,576
+> bytes**. The pre-Show build measured immediately before implementation was
+> 1,301,024 bytes, so this feature adds 5,120 bytes in that build. The result
+> is below the preferred 8–12 KiB margin and only 480 bytes above the 4 KiB
+> review threshold; do not treat that as comfortable future headroom. PlatformIO
+> reports 49,088/327,680 bytes RAM and an ELF flash figure that is not the raw
+> upload binary size. With `DIAGLOG` added the binary is 1,307,008 bytes,
+> leaving 3,712 bytes (below the 4 KiB review threshold). BLE host tests and 56
+> desktop tests pass. No physical
+> visual or BLE/RMT acceptance has been run for Show Mode.
+
 ## Configuration and build
 
 From the repository root, copy [the configuration template](config/ble_config.example.h)
@@ -142,6 +155,13 @@ POWER:OFF
 SYNC_TIME:1700000000
 DIAG:START
 DIAG:STOP
+SHOW:RAINBOW
+SHOW:SNAKE
+SHOW:SPINNER
+SHOW:SPARK
+SHOW:RACE
+SHOW:AUTO
+SHOW:STOP
 OTA:ENABLE
 OTA:DISABLE
 OTA:STATUS
@@ -149,6 +169,7 @@ STATUS
 INFO
 MODES
 PING
+DIAGLOG
 RESET
 ```
 
@@ -158,9 +179,42 @@ since the Unix epoch; it does not fetch the time from the phone automatically.
 `INFO` advertises the protocol version, supported capabilities, and a
 per-boot identifier. `STATUS` is a complete authoritative snapshot including
 display/timer state, configured counter direction and target, saved timer
-setting, clock-set state, diagnostic state, and authoritative OTA state.
+setting, clock-set state, diagnostic state, authoritative OTA state, and
+selected Show Mode.
+`DIAGLOG` is a read-only diagnostic for use without USB serial: it reports
+the last reset reason (`POWERON`, `BROWNOUT`, `SW`, `PANIC`, `INT_WDT`,
+`TASK_WDT`, `WDT`, `OTHER`), the number of BLE disconnects, the last
+disconnect reason code, notification-timeout count, and uptime in seconds at
+the last disconnect, and the number of connected peers. Notifications are
+sent only to the connection that issued the command, and a new connection
+disconnects any stale peer. Counters live in RTC memory, survive resets, and are
+cleared on power-on. The desktop app logs the line after connecting.
 `RESET` restores defaults and
 clears only the BLE settings namespace; it does not reboot the board.
+
+### Show Mode
+
+Show Mode runs rendering locally on the ESP32-C3; BLE carries only effect
+selection and authoritative state, never animation frames. Choose one of
+Rainbow (coherent, slowly shifting digit colors), Snake (a bright segment head
+with a short geometric tail), Spinner (phase-offset outer-segment wave), Spark
+(bounded short-lived segment lights), Race (four digits compete to complete),
+or Auto Show (cycles through those five effects in order, about 12 seconds per
+effect). The effects use fixed defaults and require no extra libraries.
+
+Show is a temporary rendering overlay. A running timer continues in the
+background; `SHOW:STOP` restores the current underlying mode and timer value.
+Accepted normal state-changing commands end Show; read-only queries and
+rejected commands do not. Counter operations select Counter when they preempt
+Show. `POWER:OFF` stops Show and blanks the LEDs without stopping or resetting
+the timer/counter/clock; `POWER:ON` restores the normal display. The effects
+respect configured brightness with a temporary cap of 102/255 (about 40%);
+they do not alter the saved normal brightness.
+
+An accepted LED diagnostic takes over rendering. Show continues during OTA
+CONNECTING/READY for coexistence testing, and stops when OTA enters UPDATING.
+A BLE disconnect does not stop device-owned Show. Show is not persisted: a
+reboot starts with `Show=OFF`.
 
 ### Temporary Wi-Fi / OTA maintenance mode
 
@@ -186,14 +240,15 @@ feature does not add a boot-time OTA window.
 ### Protocol version 2 state events
 
 The Facilitator desktop requires protocol version 2 with `EVENT`, `REVISION`,
-and `TXID` capabilities. Desktop and firmware must be upgraded together; an
-older device is reported as incompatible rather than silently falling back
-to polling.
+and `TXID` capabilities. A firmware without those capabilities is reported
+as incompatible rather than silently falling back to polling. Show Mode is an
+additive `SHOW` capability; the desktop keeps other controls available on an
+older v2 device and disables the Show controls when that capability is absent.
 
 Example INFO:
 
 ```text
-@2:INFO:Device=BLE_7SEG_C3|Protocol=2|Capabilities=EVENT,REVISION,TXID|Boot=4A92C013
+@2:INFO:Device=BLE_7SEG_C3|Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW|Boot=4A92C013
 ```
 
 STATUS and EVENT carry the same complete state fields. EVENT is emitted only
@@ -202,16 +257,18 @@ message every second. The desktop locally projects the running timer between
 state updates.
 
 ```text
-@3:STATUS:4A92C013:42|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:RUNNING:DOWN:05:00|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off
-EVENT:4A92C013:43|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:PAUSED:DOWN:04:52|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off
+@3:STATUS:4A92C013:42|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:RUNNING:DOWN:05:00|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF
+EVENT:4A92C013:43|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:PAUSED:DOWN:04:52|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=SNAKE
 ```
 
 The unsigned 32-bit revision advances once per meaningful state transition
 within a boot. It is not persisted; the 32-bit boot identifier distinguishes
 restarts, and revision comparisons use wrap-safe ordering only within one boot.
-Timer progression alone does not advance the revision. Events cover timer
-configuration/lifecycle/completion/acknowledgement, mode, counter, display
-power/color/brightness, clock synchronization, and LED-test start/stop/expiry.
+Timer progression and animation frames do not advance the revision. Events
+cover timer configuration/lifecycle/completion/acknowledgement, selected Show
+Mode, mode, counter, display power/color/brightness, clock synchronization,
+and LED-test start/stop/expiry. AUTO's internal effect changes are rendering
+state, not events.
 STATUS reconciles missed or inconsistent events and establishes the baseline
 after subscribe/reconnect.
 

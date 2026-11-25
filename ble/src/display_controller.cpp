@@ -9,6 +9,45 @@
 #include <cstdio>
 #include <cstring>
 
+namespace {
+constexpr uint8_t SHOW_SNAKE_ROUTE[] = {
+    4, 5, 6, 0, 1, 3, 2,
+    11, 12, 13, 7, 8, 10, 9,
+    28, 29,
+    18, 19, 20, 14, 15, 17, 16,
+    30,
+    25, 26, 27, 21, 22, 24, 23,
+};
+constexpr uint8_t SHOW_SNAKE_ROUTE_LENGTH =
+    sizeof(SHOW_SNAKE_ROUTE) / sizeof(SHOW_SNAKE_ROUTE[0]);
+constexpr uint16_t SHOW_DIGIT_OFFSETS[] = {0, 28, 58, 87};
+constexpr uint8_t SHOW_OUTER_SEGMENTS[] = {4, 5, 6, 0, 1, 3};
+constexpr uint8_t SHOW_RACE_SEGMENTS[] = {4, 5, 6, 0, 1, 3, 2};
+constexpr uint8_t SHOW_BRIGHTNESS_CAP = 102;
+constexpr uint32_t AUTO_EFFECT_DURATION_MS = 12000;
+constexpr uint8_t AUTO_EFFECT_COUNT = 5;
+
+uint32_t averageColor(uint32_t left, uint32_t right) {
+  const uint8_t red = static_cast<uint8_t>(
+      (((left >> 16) & 0xFF) + ((right >> 16) & 0xFF)) / 2);
+  const uint8_t green = static_cast<uint8_t>(
+      (((left >> 8) & 0xFF) + ((right >> 8) & 0xFF)) / 2);
+  const uint8_t blue = static_cast<uint8_t>(
+      ((left & 0xFF) + (right & 0xFF)) / 2);
+  return (static_cast<uint32_t>(red) << 16) |
+         (static_cast<uint32_t>(green) << 8) | blue;
+}
+
+uint8_t scaleDotChannel(uint8_t channel) {
+  const uint16_t scaled =
+      (static_cast<uint16_t>(channel) *
+           DisplayHardware::DOT_BRIGHTNESS_PERCENT +
+       50) /
+      100;
+  return scaled > 255 ? 255 : static_cast<uint8_t>(scaled);
+}
+}
+
 DisplayController::DisplayController()
     : _strip(nullptr),
       _segments(nullptr),
@@ -16,7 +55,14 @@ DisplayController::DisplayController()
       _brightness(DEFAULT_BRIGHTNESS), _mode(DEFAULT_DISPLAY_MODE),
       _counter(0), _counter_target(9999), _counter_up(true),
       _power_on(true), _last_update_ms(0),
-      _timer(nullptr), _led_test_active(false), _led_test_started_ms(0),
+      _timer(nullptr), _show_mode(SHOW_OFF), _show_started_ms(0),
+      _show_next_frame_ms(0), _show_prng(0x6D2B79F5), _show_hue(0),
+      _show_position(0), _show_auto_index(0), _show_winner(0xFF),
+      _show_winner_flash(0xFF),
+      _show_sparks_position{}, _show_sparks_life{}, _show_race_progress{},
+      _show_race_next_ms{}, _show_winner_started_ms(0),
+      _show_frame_changed(false), _led_test_active(false),
+      _led_test_started_ms(0),
       _last_text{}, _last_color(0), _last_show_ms(0), _last_brightness(0),
       _last_frame_valid(false), _last_frame_off(false), _state_generation(0) {
 }
@@ -88,6 +134,11 @@ void DisplayController::update() {
     return;
   }
 
+  if (_show_mode != SHOW_OFF) {
+    _update_show(now);
+    return;
+  }
+
   switch (_mode) {
     case MODE_TIME:
       _render_time();
@@ -146,6 +197,37 @@ void DisplayController::set_mode(ble_display_mode_t mode) {
 
 ble_display_mode_t DisplayController::get_mode() const {
   return _mode;
+}
+
+bool DisplayController::set_show_mode(ble_show_mode_t mode) {
+  if (mode < SHOW_OFF || mode > SHOW_AUTO) return false;
+  if (_show_mode == mode) return true;
+  _show_mode = mode;
+  const uint32_t now = millis();
+  _show_started_ms = now;
+  _show_auto_index = 0;
+  _reset_show_effect(now);
+  _last_frame_valid = false;
+  _last_frame_off = false;
+  ++_state_generation;
+  return true;
+}
+
+ble_show_mode_t DisplayController::get_show_mode() const {
+  return _show_mode;
+}
+
+const char* DisplayController::get_show_mode_string() const {
+  switch (_show_mode) {
+    case SHOW_OFF: return "OFF";
+    case SHOW_RAINBOW: return "RAINBOW";
+    case SHOW_SNAKE: return "SNAKE";
+    case SHOW_SPINNER: return "SPINNER";
+    case SHOW_SPARK: return "SPARK";
+    case SHOW_RACE: return "RACE";
+    case SHOW_AUTO: return "AUTO";
+    default: return "OFF";
+  }
 }
 
 void DisplayController::increment_counter(int16_t delta) {
@@ -219,6 +301,7 @@ bool DisplayController::set_time(time_t unix_timestamp) {
 
 void DisplayController::set_power(bool on) {
   if (_power_on == on) return;
+  if (!on) set_show_mode(SHOW_OFF);
   _power_on = on;
   ++_state_generation;
 }
@@ -335,6 +418,321 @@ void DisplayController::_render_off() {
   _last_show_ms = now;
   _last_frame_valid = true;
   _last_frame_off = true;
+}
+
+void DisplayController::_update_show(uint32_t now) {
+  if (_show_mode == SHOW_AUTO &&
+      now - _show_started_ms >= AUTO_EFFECT_DURATION_MS) {
+    _show_started_ms = now;
+    _show_auto_index = static_cast<uint8_t>(
+        (_show_auto_index + 1) % AUTO_EFFECT_COUNT);
+    _reset_show_effect(now);
+  }
+
+  const uint8_t effect = _show_mode == SHOW_AUTO
+      ? static_cast<uint8_t>(SHOW_RAINBOW + _show_auto_index)
+      : static_cast<uint8_t>(_show_mode);
+  if (effect == SHOW_RACE) {
+    if (_update_race(now) || !_last_frame_valid) _render_show(now);
+    return;
+  }
+
+  if (static_cast<int32_t>(now - _show_next_frame_ms) < 0) return;
+  _show_next_frame_ms = now + 100;
+
+  switch (effect) {
+    case SHOW_RAINBOW:
+      _show_hue = static_cast<uint16_t>(_show_hue + 12);
+      if (_show_hue >= 1536) _show_hue -= 1536;
+      break;
+    case SHOW_SNAKE:
+      _show_position = static_cast<uint8_t>(
+          (_show_position + 1) % SHOW_SNAKE_ROUTE_LENGTH);
+      break;
+    case SHOW_SPINNER:
+      _show_position = static_cast<uint8_t>((_show_position + 1) % 6);
+      break;
+    case SHOW_SPARK:
+      for (uint8_t i = 0; i < 3; ++i) {
+        if (_show_sparks_life[i] > 0) --_show_sparks_life[i];
+      }
+      if ((_next_show_random() % 3) == 0) {
+        for (uint8_t i = 0; i < 3; ++i) {
+          if (_show_sparks_life[i] == 0) {
+            _show_sparks_position[i] = static_cast<uint8_t>(
+                _next_show_random() % SHOW_SNAKE_ROUTE_LENGTH);
+            _show_sparks_life[i] = 3;
+            break;
+          }
+        }
+      }
+      break;
+    case SHOW_RACE:
+      break;
+    default:
+      break;
+  }
+  _render_show(now);
+}
+
+bool DisplayController::_update_race(uint32_t now) {
+  if (_show_winner != 0xFF) {
+    const uint8_t flash = static_cast<uint8_t>(
+        (now - _show_winner_started_ms) / 180);
+    if (_show_winner_flash != flash) {
+      _show_winner_flash = flash;
+      return true;
+    }
+    if (now - _show_winner_started_ms < 1800) return false;
+    _show_winner = 0xFF;
+    _show_winner_flash = 0xFF;
+    for (uint8_t digit = 0; digit < 4; ++digit) {
+      _show_race_progress[digit] = 0;
+      _show_race_next_ms[digit] =
+          now + 100 + (_next_show_random() % 300);
+    }
+    return true;
+  }
+
+  bool changed = false;
+  for (uint8_t digit = 0; digit < 4; ++digit) {
+    if (static_cast<int32_t>(now - _show_race_next_ms[digit]) < 0) continue;
+    if (_show_race_progress[digit] < 7) {
+      ++_show_race_progress[digit];
+      changed = true;
+      if (_show_race_progress[digit] == 7) {
+        _show_winner = digit;
+        _show_winner_started_ms = now;
+        _show_winner_flash = 0;
+        break;
+      }
+    }
+    _show_race_next_ms[digit] =
+        now + 100 + (_next_show_random() % 300);
+  }
+  return changed;
+}
+
+void DisplayController::_render_show(uint32_t now) {
+  if (!_strip) return;
+  const uint8_t brightness =
+      _brightness < SHOW_BRIGHTNESS_CAP ? _brightness : SHOW_BRIGHTNESS_CAP;
+  _strip->setBrightness(brightness);
+  _last_brightness = brightness;
+  _show_frame_changed = false;
+  _clear_show_frame();
+
+  const uint8_t effect = _show_mode == SHOW_AUTO
+      ? static_cast<uint8_t>(SHOW_RAINBOW + _show_auto_index)
+      : static_cast<uint8_t>(_show_mode);
+  switch (effect) {
+    case SHOW_RAINBOW: _render_show_rainbow(); break;
+    case SHOW_SNAKE: _render_show_snake(); break;
+    case SHOW_SPINNER: _render_show_spinner(); break;
+    case SHOW_SPARK: _render_show_spark(); break;
+    case SHOW_RACE: _render_show_race(now); break;
+    default: break;
+  }
+
+  if (_show_frame_changed) {
+    _strip->show();
+    _last_show_ms = now;
+  }
+  _last_frame_valid = true;
+  _last_frame_off = false;
+}
+
+void DisplayController::_render_show_rainbow() {
+  uint32_t colors[4];
+  for (uint8_t digit = 0; digit < 4; ++digit) {
+    uint16_t hue = static_cast<uint16_t>(_show_hue + digit * 384);
+    while (hue >= 1536) hue -= 1536;
+    colors[digit] = _show_wheel_color(hue);
+    for (uint8_t segment = 0; segment < 7; ++segment) {
+      _set_show_segment(digit, segment, colors[digit]);
+    }
+  }
+
+  const uint32_t colon = averageColor(colors[1], colors[2]);
+  _set_show_dot(0, colon);
+  _set_show_dot(1, colon);
+  _set_show_dot(2, averageColor(colors[2], colors[3]));
+}
+
+void DisplayController::_render_show_snake() {
+  static const uint8_t levels[] = {255, 160, 96, 56, 28};
+  const uint32_t tail_color = _strip->Color(48, 180, 255);
+  for (uint8_t tail = 0; tail < sizeof(levels); ++tail) {
+    const uint8_t route_index = static_cast<uint8_t>(
+        (_show_position + SHOW_SNAKE_ROUTE_LENGTH - tail) %
+        SHOW_SNAKE_ROUTE_LENGTH);
+    const uint32_t color = tail == 0
+        ? _strip->Color(255, 255, 255)
+        : _scale_color(tail_color, levels[tail]);
+    _set_show_path_cell(SHOW_SNAKE_ROUTE[route_index], color);
+  }
+}
+
+void DisplayController::_render_show_spinner() {
+  for (uint8_t digit = 0; digit < 4; ++digit) {
+    uint8_t phase = static_cast<uint8_t>(_show_position + digit);
+    if (phase >= 6) phase -= 6;
+    const uint32_t color = _strip->Color(
+        static_cast<uint8_t>(40 + digit * 45),
+        static_cast<uint8_t>(220 - digit * 35),
+        static_cast<uint8_t>(255 - digit * 30));
+    _set_show_segment(digit, SHOW_OUTER_SEGMENTS[phase], color);
+    const uint8_t tail = phase == 0 ? 5 : static_cast<uint8_t>(phase - 1);
+    _set_show_segment(digit, SHOW_OUTER_SEGMENTS[tail],
+                      _scale_color(color, 64));
+  }
+  const uint32_t punctuation = _strip->Color(32, 90, 150);
+  if ((_show_position & 1) == 0) {
+    _set_show_dot(0, punctuation);
+    _set_show_dot(1, punctuation);
+  }
+  if (_show_position == 3) _set_show_dot(2, punctuation);
+}
+
+void DisplayController::_render_show_spark() {
+  for (uint8_t i = 0; i < 3; ++i) {
+    const uint8_t life = _show_sparks_life[i];
+    if (life == 0) continue;
+    const uint8_t level = life == 3 ? 255 : (life == 2 ? 144 : 56);
+    _set_show_path_cell(_show_sparks_position[i],
+                        _scale_color(_strip->Color(255, 208, 112), level));
+  }
+}
+
+void DisplayController::_render_show_race(uint32_t now) {
+  static const uint32_t colors[] = {
+      0x00A0FF, 0xFF4A20, 0x50FF50, 0xD850FF,
+  };
+  const bool winner_lit = _show_winner == 0xFF ||
+      (((now - _show_winner_started_ms) / 180) & 1) == 0;
+  for (uint8_t digit = 0; digit < 4; ++digit) {
+    uint32_t color = colors[digit];
+    if (_show_winner != 0xFF && digit != _show_winner) {
+      color = _scale_color(color, 48);
+    }
+    for (uint8_t step = 0; step < _show_race_progress[digit]; ++step) {
+      if (digit == _show_winner && !winner_lit) continue;
+      const uint8_t segment = SHOW_RACE_SEGMENTS[step];
+      _set_show_segment(
+          digit, segment,
+          digit == _show_winner && winner_lit
+              ? _strip->Color(255, 255, 255) : color);
+    }
+  }
+  const uint32_t accent = _strip->Color(32, 80, 120);
+  _set_show_dot(0, accent);
+  _set_show_dot(1, accent);
+  if ((now / 250) & 1) _set_show_dot(2, accent);
+}
+
+void DisplayController::_reset_show_effect(uint32_t now) {
+  _show_hue = 0;
+  _show_position = 0;
+  _show_winner = 0xFF;
+  _show_winner_flash = 0xFF;
+  _show_winner_started_ms = 0;
+  for (uint8_t i = 0; i < 3; ++i) {
+    _show_sparks_position[i] = 0;
+    _show_sparks_life[i] = 0;
+  }
+  for (uint8_t digit = 0; digit < 4; ++digit) {
+    _show_race_progress[digit] = 0;
+    _show_race_next_ms[digit] =
+        now + 100 + (_next_show_random() % 300);
+  }
+  _show_next_frame_ms = now;
+}
+
+uint32_t DisplayController::_next_show_random() {
+  uint32_t value = _show_prng;
+  value ^= value << 13;
+  value ^= value >> 17;
+  value ^= value << 5;
+  _show_prng = value ? value : 0x6D2B79F5;
+  return _show_prng;
+}
+
+void DisplayController::_clear_show_frame() {
+  for (uint16_t pixel = 0; pixel < DisplayHardware::LED_COUNT; ++pixel) {
+    if (_strip->getPixelColor(pixel) != 0) {
+      _strip->setPixelColor(pixel, 0);
+      _show_frame_changed = true;
+    }
+  }
+}
+
+void DisplayController::_set_show_segment(uint8_t digit, uint8_t segment,
+                                          uint32_t color) {
+  if (digit >= 4 || segment >= 7) return;
+  const uint16_t first = static_cast<uint16_t>(
+      SHOW_DIGIT_OFFSETS[digit] + segment * 4);
+  for (uint8_t pixel = 0; pixel < 4; ++pixel) {
+    const uint16_t index = first + pixel;
+    if (_strip->getPixelColor(index) != color) {
+      _strip->setPixelColor(index, color);
+      _show_frame_changed = true;
+    }
+  }
+}
+
+void DisplayController::_set_show_dot(uint8_t dot, uint32_t color) {
+  const uint16_t index = dot < 2
+      ? static_cast<uint16_t>(56 + dot)
+      : (dot == 2 ? 86 : DisplayHardware::LED_COUNT);
+  if (index >= DisplayHardware::LED_COUNT) return;
+  const uint32_t scaled = _strip->Color(
+      scaleDotChannel(static_cast<uint8_t>((color >> 16) & 0xFF)),
+      scaleDotChannel(static_cast<uint8_t>((color >> 8) & 0xFF)),
+      scaleDotChannel(static_cast<uint8_t>(color & 0xFF)));
+  if (_strip->getPixelColor(index) != scaled) {
+    _strip->setPixelColor(index, scaled);
+    _show_frame_changed = true;
+  }
+}
+
+void DisplayController::_set_show_path_cell(uint8_t position,
+                                            uint32_t color) {
+  if (position < 28) {
+    _set_show_segment(position / 7, position % 7, color);
+  } else if (position < 30) {
+    _set_show_dot(static_cast<uint8_t>(position - 28), color);
+  } else if (position == 30) {
+    _set_show_dot(2, color);
+  }
+}
+
+uint32_t DisplayController::_show_wheel_color(uint16_t hue) const {
+  while (hue >= 1536) hue -= 1536;
+  const uint8_t sector = static_cast<uint8_t>(hue >> 8);
+  const uint8_t fraction = static_cast<uint8_t>(hue & 0xFF);
+  const uint8_t down = static_cast<uint8_t>(255 - fraction);
+  switch (sector) {
+    case 0: return _strip->Color(255, fraction, 0);
+    case 1: return _strip->Color(down, 255, 0);
+    case 2: return _strip->Color(0, 255, fraction);
+    case 3: return _strip->Color(0, down, 255);
+    case 4: return _strip->Color(fraction, 0, 255);
+    default: return _strip->Color(255, 0, down);
+  }
+}
+
+uint32_t DisplayController::_scale_color(uint32_t color, uint8_t scale) {
+  const uint8_t red = static_cast<uint8_t>((color >> 16) & 0xFF);
+  const uint8_t green = static_cast<uint8_t>((color >> 8) & 0xFF);
+  const uint8_t blue = static_cast<uint8_t>(color & 0xFF);
+  return (static_cast<uint32_t>(
+              (static_cast<uint16_t>(red) * scale + 127) / 255)
+          << 16) |
+         (static_cast<uint32_t>(
+              (static_cast<uint16_t>(green) * scale + 127) / 255)
+          << 8) |
+         static_cast<uint8_t>(
+             (static_cast<uint16_t>(blue) * scale + 127) / 255);
 }
 
 void DisplayController::_render_timer() {

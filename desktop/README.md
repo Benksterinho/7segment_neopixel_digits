@@ -31,7 +31,7 @@ and macOS have connected to the ESP32-C3 using Bleak.
 
 1. Select **Scan**, choose the intended display, and select **Connect**.
    The interface reads its status without changing settings.
-2. Use the **Timer**, **Counter**, and **Display** tabs to access controls.
+2. Use the **Timer**, **Counter**, **Display**, and **Show** tabs to access controls.
    Switching tabs does not change the device mode. The header power icon controls
    the display using its last reported power state.
    Starting a timer replaces any current timer; a confirmation appears when
@@ -41,13 +41,20 @@ and macOS have connected to the ESP32-C3 using Bleak.
 3. **Sync clock** sets the display clock from the computer; **Show clock**
    selects clock mode. The device shows `----` until its clock is set.
    **Power off** blanks the LEDs but does not stop a running timer.
-4. Set the **Brightness (%)** slider from 0% to 100%, then select **Apply
+4. The **Show** tab starts Rainbow, Snake, Spinner, Spark, Race, or Auto Show,
+   or stops the current effect. The ESP32 renders the effect locally; the
+   virtual display reports the authoritative effect name instead of simulating
+   frames. A running timer continues underneath Show. Accepted normal
+   state-changing commands and power-off end Show; the display returns to its
+   current normal state. Show brightness is capped by firmware without
+   changing the saved brightness.
+5. Set the **Brightness (%)** slider from 0% to 100%, then select **Apply
    brightness**. The device still uses values from 0 to 255: percentages
    are rounded to the nearest device value, so 70% sends 179. Reported values
    are rounded to the nearest whole percentage; connecting and refreshing do
    not change the device setting. The separate 110% colon/decimal color
    scaling is unchanged.
-5. Enable **Developer mode** in the footer to access the **Diagnostics** tab.
+6. Enable **Developer mode** in the footer to access the **Diagnostics** tab.
    Enabling or disabling it only changes visibility; it does not stop a test.
    **Test LEDs** briefly displays `88:8.8` in dim red, illuminating all digit
    segments, the colon, and the decimal point. It ends automatically after
@@ -62,7 +69,7 @@ and macOS have connected to the ESP32-C3 using Bleak.
    from firmware STATUS/EVENT snapshots. **Disable OTA mode** is available
    while CONNECTING or READY and stops Wi-Fi without changing the normal
    facilitator controls.
-6. After connecting, the app checks firmware protocol capabilities and reads a
+7. After connecting, the app checks firmware protocol capabilities and reads a
    complete state snapshot before enabling controls. State-change notifications
    update the interface; STATUS is used for reconnect, recovery, and a
    low-frequency integrity check. Timer animation is projected locally between
@@ -118,6 +125,13 @@ completion. A later notification fix passed 60 brightness/STATUS checks and
 a GUI brightness test with LEDs disconnected; see the
 [handover](../docs/linux-handover.md) for results and remaining physical
 acceptance.
+
+The normal **Show** tab requires the firmware's additive `SHOW` capability.
+On an older protocol-v2 device, the rest of the facilitator controls remain
+available and the Show controls are disabled. The virtual display reports the
+selected effect from STATUS/EVENT; it does not mirror animation frames.
+Automated parser, state, and UI tests cover Show Mode, but physical effect
+quality and BLE/RMT behavior have not yet been verified on a device.
 
 The ESP32-C3 has been reached over Linux and macOS BLE and updated over Wi-Fi
 OTA. macOS testing confirmed scanning, BLE connection, all facilitator app

@@ -287,6 +287,10 @@ void loop() {
     }
 
     const ble_ota_state_t current_ota_state = g_command_handler->ota_state();
+    if (current_ota_state == OTA_UPDATING && g_display_controller &&
+        g_display_controller->get_show_mode() != SHOW_OFF) {
+        g_display_controller->set_show_mode(SHOW_OFF);
+    }
     if (current_ota_state == OTA_OFF ||
         current_ota_state == OTA_ERROR) {
         if (g_ota_initialized) {

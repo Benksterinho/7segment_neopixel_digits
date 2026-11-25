@@ -11,4 +11,14 @@ typedef enum {
     MODE_MAX
 } ble_display_mode_t;
 
+typedef enum {
+    SHOW_OFF = 0,
+    SHOW_RAINBOW,
+    SHOW_SNAKE,
+    SHOW_SPINNER,
+    SHOW_SPARK,
+    SHOW_RACE,
+    SHOW_AUTO
+} ble_show_mode_t;
+
 #endif

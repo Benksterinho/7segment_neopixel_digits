@@ -16,6 +16,7 @@ public:
   void setBrightness(uint8_t value) { brightness = value; }
   uint16_t numPixels() const { return static_cast<uint16_t>(pixels.size()); }
   void setPixelColor(uint16_t index, uint32_t color) { pixels.at(index) = color; }
+  uint32_t getPixelColor(uint16_t index) const { return pixels.at(index); }
   uint32_t Color(uint8_t r, uint8_t g, uint8_t b) const {
     return (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
   }

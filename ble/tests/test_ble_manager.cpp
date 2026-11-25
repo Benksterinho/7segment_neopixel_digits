@@ -110,6 +110,11 @@ int main() {
   rx.write("@24:PING\n");
   assert(Serial.output.find("reason=37 handle=1 boot=") != std::string::npos);
   assert(Serial.output.find("queued=8 transmitting=0") != std::string::npos);
+  char diag[96];
+  manager.diagnostics(diag, sizeof(diag));
+  assert(std::string(diag).find("DIAGLOG:Reset=BROWNOUT|") == 0);
+  assert(std::string(diag).find("|LastReason=37|") != std::string::npos);
+  assert(std::string(diag).find("|NotifyFail=1|") != std::string::npos);
   manager.update();
   assert(disconnect_cleanups == 2);
   manager.update();

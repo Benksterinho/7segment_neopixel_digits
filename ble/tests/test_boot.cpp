@@ -35,6 +35,9 @@ void BLEManager::update() {
 }
 bool BLEManager::is_connected() const { return false; }
 uint32_t BLEManager::boot_id() const { return 0x4A92C013; }
+void BLEManager::diagnostics(char* out, size_t size) const {
+  snprintf(out, size, "DIAGLOG:Reset=BROWNOUT|Disc=2|LastReason=520|NotifyFail=0|Uptime=9|Peers=1");
+}
 uint32_t BLEManager::state_revision() const { return fake_revision; }
 uint32_t BLEManager::advance_state_revision() { return ++fake_revision; }
 int BLEManager::send_message(const char* message) {
@@ -156,6 +159,8 @@ int main() {
 
   assert(g_command_handler->process_command("TIMER:STOP"));
   assert(g_command_handler->process_command("DIAG:START"));
+  assert(g_command_handler->process_command("SHOW:SNAKE"));
+  assert(g_display_controller->get_show_mode() == SHOW_SNAKE);
   delete g_command_handler;
   delete g_ble_manager;
   delete g_display_controller;
@@ -163,6 +168,13 @@ int main() {
   g_ota_initialized = false;
   setup();
   assert(!g_display_controller->is_led_test_active());
+  assert(g_display_controller->get_show_mode() == SHOW_OFF);
+  assert(g_command_handler->process_command("SHOW:RACE"));
+  fake_disconnected = true;
+  now_ms += 33;
+  loop();
+  assert(g_display_controller->get_show_mode() == SHOW_RACE);
+  assert(g_command_handler->process_command("SHOW:STOP"));
   assert(g_command_handler->process_command("OTA:ENABLE"));
   loop();
   assert(g_command_handler->ota_state() == OTA_ERROR);

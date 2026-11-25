@@ -17,6 +17,9 @@ BLEManager::BLEManager() {}
 BLEManager::~BLEManager() {}
 bool BLEManager::is_connected() const { return true; }
 uint32_t BLEManager::boot_id() const { return 0x4A92C013; }
+void BLEManager::diagnostics(char* out, size_t size) const {
+  snprintf(out, size, "DIAGLOG:Reset=BROWNOUT|Disc=2|LastReason=520|NotifyFail=0|Uptime=9|Peers=1");
+}
 uint32_t BLEManager::state_revision() const { return fake_revision; }
 uint32_t BLEManager::advance_state_revision() { return ++fake_revision; }
 int BLEManager::send_message(const char* message) {
@@ -48,7 +51,7 @@ int main() {
 
   response.clear();
   assert(commands.process_command("INFO"));
-  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA|Boot=4A92C013\n") !=
+  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW|Boot=4A92C013\n") !=
          std::string::npos);
   assert(commands.process_command("COLOR:FF00AA"));
   uint8_t red, green, blue;
@@ -64,7 +67,8 @@ int main() {
   assert(response.find("STATUS:4A92C013:0|Device=") == 0);
   assert(response.find("|Clock=") != std::string::npos);
   assert(response.find("|Diagnostic=off|OTA=") != std::string::npos);
-  assert(response.find("|OTA=OFF|OTA_IP=none|OTA_ERROR=none\n") != std::string::npos);
+  assert(response.find(
+      "|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF\n") != std::string::npos);
   response.clear();
   commands.publish_state_event();
   assert(response.find("EVENT:4A92C013:1|Device=") == 0);
@@ -85,12 +89,50 @@ int main() {
   assert(commands.process_command("@20:PING"));
   assert(response == "@20:PONG\n");
   response.clear();
+  assert(commands.process_command("@21:DIAGLOG"));
+  assert(response == "@21:DIAGLOG:Reset=BROWNOUT|Disc=2|LastReason=520|NotifyFail=0|Uptime=9|Peers=1\n");
+  response.clear();
   assert(!commands.process_command("@4294967296:POWER:ON"));
   assert(response == "ERROR:COMMAND:Invalid transaction\n");
   response.clear();
   commands.respond_busy("@4294967295:POWER:ON");
   assert(response == "@4294967295:ERROR:COMMAND:BUSY\n");
   assert(commands.process_command("POWER:ON"));
+
+  response.clear();
+  const uint32_t generation_before_show = display.get_state_generation();
+  assert(commands.process_command("@25:SHOW:SNAKE"));
+  assert(response == "@25:OK:SHOW:SNAKE\n");
+  assert(display.get_show_mode() == SHOW_SNAKE);
+  assert(display.get_state_generation() == generation_before_show + 1);
+  response.clear();
+  assert(!commands.process_command("@26:SHOW:WIDGET"));
+  assert(response.find("@26:ERROR:SHOW:") == 0);
+  assert(display.get_show_mode() == SHOW_SNAKE);
+  const uint32_t generation_during_show = display.get_state_generation();
+  assert(!commands.process_command("BRIGHT:256"));
+  assert(display.get_show_mode() == SHOW_SNAKE);
+  assert(display.get_state_generation() == generation_during_show);
+  response.clear();
+  assert(commands.process_command("STATUS"));
+  assert(response.find("|Show=SNAKE\n") != std::string::npos);
+  response.clear();
+  commands.publish_state_event();
+  assert(response.find("|Show=SNAKE\n") != std::string::npos);
+  assert(commands.process_command("SHOW:STOP"));
+  assert(display.get_show_mode() == SHOW_OFF);
+
+  assert(commands.process_command("SHOW:RAINBOW"));
+  assert(commands.process_command("TIMER:STATUS"));
+  assert(display.get_show_mode() == SHOW_RAINBOW);
+  assert(!commands.process_command("TIMER:PAUSE"));
+  assert(display.get_show_mode() == SHOW_RAINBOW);
+  assert(commands.process_command("SHOW:STOP"));
+
+  assert(commands.process_command("SHOW:SPINNER"));
+  assert(commands.process_command("COUNTER:NEXT"));
+  assert(display.get_show_mode() == SHOW_OFF);
+  assert(display.get_mode() == MODE_COUNTER);
 
   response.clear();
   assert(commands.process_command("@21:OTA:ENABLE"));
@@ -177,4 +219,16 @@ int main() {
   assert(display.counter_target() == 9999);
   assert(display.get_counter() == 0);
   assert(!response.empty());
+
+  assert(commands.process_command("TIMER:START:DOWN:1"));
+  assert(commands.process_command("SHOW:SPARK"));
+  assert(display.get_show_mode() == SHOW_SPARK);
+  assert(display.get_timer_manager()->get_state() == TIMER_RUNNING);
+  now_ms += 1000;
+  display.update();
+  assert(display.get_timer_manager()->get_state() == TIMER_FINISHED);
+  assert(display.get_show_mode() == SHOW_SPARK);
+  assert(commands.process_command("SHOW:STOP"));
+  assert(display.get_mode() == MODE_TIMER);
+  assert(display.get_timer_manager()->get_state() == TIMER_FINISHED);
 }

@@ -11,7 +11,7 @@ from ble_transport import BleTransport, ConnectionLost, DeviceError
 from command_queue import CommandTimeout, CommandWorker, ProtocolIncompatible
 from device_state import DeviceState
 from protocol import Status, brightness_command, brightness_percent, color_command, counter_start
-from protocol import ProtocolMessage, timer_start
+from protocol import ProtocolMessage, show_command, timer_start
 
 
 STATUS_POLL_INTERVAL = 20.0
@@ -34,6 +34,8 @@ class Facilitator:
         self.power_reconciling = False
         self.connected_label = "Connected"
         self.controls = []
+        self.show_controls = []
+        self.show_supported = False
         self.build()
         ui.context.client.on_delete(self.close)
         ui.timer(STATUS_POLL_INTERVAL, self.poll, immediate=False)
@@ -403,6 +405,7 @@ class Facilitator:
                 self.timer_tab = ui.tab("Timer")
                 counter_tab = ui.tab("Counter")
                 display_tab = ui.tab("Display")
+                show_tab = ui.tab("Show")
                 self.diagnostics_tab = ui.tab("Diagnostics").classes("diagnostics-tab")
                 self.diagnostics_tab.set_visibility(False)
 
@@ -476,6 +479,38 @@ class Facilitator:
                             self.add_button("Show clock", lambda: self.command("MODE:TIME"))
                             self.add_button("Sync clock", self.sync_clock)
 
+                    with ui.tab_panel(show_tab).classes("control-card"):
+                        ui.label("Show Mode").classes("card-heading")
+                        ui.label("Seven-segment display effects").classes("card-description")
+                        self.show_status = ui.label(
+                            "Show mode: unavailable"
+                        ).classes("card-status")
+                        with ui.row().classes("action-row"):
+                            self.add_show_button(
+                                "Rainbow", lambda: self.command(show_command("RAINBOW"))
+                            )
+                            self.add_show_button(
+                                "Snake", lambda: self.command(show_command("SNAKE"))
+                            )
+                            self.add_show_button(
+                                "Spinner", lambda: self.command(show_command("SPINNER"))
+                            )
+                        with ui.row().classes("action-row"):
+                            self.add_show_button(
+                                "Spark", lambda: self.command(show_command("SPARK"))
+                            )
+                            self.add_show_button(
+                                "Race", lambda: self.command(show_command("RACE"))
+                            )
+                            self.add_show_button(
+                                "Auto Show", lambda: self.command(show_command("AUTO")),
+                                "primary",
+                            )
+                        self.add_show_button(
+                            "Stop Show", lambda: self.command(show_command("STOP")),
+                            "danger",
+                        )
+
                     with ui.tab_panel(self.diagnostics_tab).classes("control-card"):
                         ui.label("Diagnostics").classes("card-heading")
                         ui.label("Hardware testing").classes("card-description")
@@ -501,6 +536,13 @@ class Facilitator:
 
     def add_button(self, label: str, action, variant: str = "secondary") -> None:
         self.controls.append(
+            ui.button(label, on_click=action).classes(
+                f"action-button button-{variant}"
+            )
+        )
+
+    def add_show_button(self, label: str, action, variant: str = "secondary") -> None:
+        self.show_controls.append(
             ui.button(label, on_click=action).classes(
                 f"action-button button-{variant}"
             )
@@ -559,7 +601,10 @@ class Facilitator:
             return
 
         self.preview_value.style(f"color: #{status.color}")
-        if status.mode == "TIMER":
+        if status.show_mode != "OFF":
+            value = "SHOW"
+            label = f"SHOW MODE · {status.show_mode}"
+        elif status.mode == "TIMER":
             value = status.timer_time
             label = f"TIMER · {status.timer_state}"
             if (
@@ -621,6 +666,10 @@ class Facilitator:
         )
         for control in self.controls:
             control.set_enabled(synchronized and not self.busy)
+        for control in self.show_controls:
+            control.set_enabled(
+                synchronized and not self.busy and self.show_supported
+            )
         for control in (
             self.timer_direction, self.minutes, self.seconds, self.counter_direction,
             self.endpoint, self.color, self.brightness,
@@ -636,6 +685,12 @@ class Facilitator:
             self.ota_status_label.set_text(f"OTA mode: {state_text}")
             self.ota_ip_label.set_text(
                 f"IP: {ota_ip}" if ota_status == "READY" else "IP: unavailable"
+            )
+        if hasattr(self, "show_status"):
+            show_mode = self.status.show_mode if self.status is not None else "OFF"
+            self.show_status.set_text(
+                f"Show mode: {show_mode}"
+                if self.show_supported else "Show Mode unavailable on this firmware"
             )
         if hasattr(self, "ota_button"):
             ota_action_busy = self.pending_ota is not None
@@ -662,6 +717,7 @@ class Facilitator:
 
     def clear_status(self) -> None:
         self.state.disconnect()
+        self.show_supported = False
         self.pending_power = None
         self.pending_ota = None
         self.power_response_received = False
@@ -748,6 +804,15 @@ class Facilitator:
                 raise ProtocolIncompatible(
                     "This display firmware is incompatible. Install protocol v2 firmware."
                 )
+            self.show_supported = "SHOW" in info.capabilities
+            if self.show_supported:
+                try:
+                    diag = await self.worker.execute("DIAGLOG", priority=0)
+                    self.log.info("device_diagnostics %s", diag.data)
+                except (CommandTimeout, ConnectionLost):
+                    raise
+                except Exception as error:
+                    self.log.info("device_diagnostics_unavailable %s", error)
             await self.refresh()
             if self.status is None:
                 raise ConnectionLost("Device synchronization did not provide STATUS.")

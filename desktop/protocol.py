@@ -22,6 +22,7 @@ class Status:
     ota_state: str = "OFF"
     ota_ip: str = "none"
     ota_error: str = "none"
+    show_mode: str = "OFF"
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,16 @@ def parse_snapshot(line: str) -> DeviceSnapshot:
         raise ValueError(f"Invalid state revision: {line}")
 
     fields = body.split("|")
+    show_mode = "OFF"
+    if len(fields) == 16:
+        show_field = fields.pop()
+        if not show_field.startswith("Show="):
+            raise ValueError(f"Invalid Show mode: {line}")
+        show_mode = show_field[5:]
+        if show_mode not in (
+            "OFF", "RAINBOW", "SNAKE", "SPINNER", "SPARK", "RACE", "AUTO"
+        ):
+            raise ValueError(f"Invalid Show mode: {line}")
     if len(fields) not in (12, 15):
         raise ValueError(f"Unrecognized device snapshot fields: {line}")
     ota_state = "OFF"
@@ -122,7 +133,10 @@ def parse_snapshot(line: str) -> DeviceSnapshot:
     clock_set = fields[clock_index][6:] == "set"
     diagnostic = fields[diagnostic_index][11:] == "on"
     status = parse_status(f"INFO:{legacy_body}")
-    status = replace(status, ota_state=ota_state, ota_ip=ota_ip, ota_error=ota_error)
+    status = replace(
+        status, ota_state=ota_state, ota_ip=ota_ip, ota_error=ota_error,
+        show_mode=show_mode,
+    )
     return DeviceSnapshot(
         status=status,
         boot_id=int(boot_id, 16),
@@ -184,6 +198,8 @@ def parse_message(line: str) -> ProtocolMessage:
         )
     if line.startswith("MODES:"):
         return ProtocolMessage("MODES", line, data=line[6:])
+    if line.startswith("DIAGLOG:"):
+        return ProtocolMessage("DIAGLOG", line, data=line[8:])
     raise ValueError(f"Unrecognized device message: {line}")
 
 
@@ -232,3 +248,9 @@ def color_command(color: str) -> str:
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
         raise ValueError("Choose a valid RGB color.")
     return f"COLOR:{color[1:].upper()}"
+
+
+def show_command(effect: str) -> str:
+    if effect not in ("RAINBOW", "SNAKE", "SPINNER", "SPARK", "RACE", "AUTO", "STOP"):
+        raise ValueError("Choose a supported Show Mode effect.")
+    return f"SHOW:{effect}"

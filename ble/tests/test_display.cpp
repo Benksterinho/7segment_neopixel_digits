@@ -209,6 +209,71 @@ int main() {
   display.update();
   assert(zero_pixels != Adafruit_NeoPixel::last->pixels);
 
+  display.set_brightness(255);
+  const uint32_t generation_before_show = display.get_state_generation();
+  assert(display.set_show_mode(SHOW_RAINBOW));
+  assert(display.get_state_generation() == generation_before_show + 1);
+  now_ms += 33;
+  display.update();
+  assert(display.get_mode() == MODE_COUNTER);
+  assert(Adafruit_NeoPixel::last->brightness == 102);
+  for (uint16_t pixel = 0; pixel < 56; ++pixel) {
+    assert(Adafruit_NeoPixel::last->pixels[pixel] != 0);
+  }
+  assert(Adafruit_NeoPixel::last->pixels[56] != 0);
+  assert(Adafruit_NeoPixel::last->pixels[57] != 0);
+  assert(Adafruit_NeoPixel::last->pixels[86] != 0);
+  for (uint16_t pixel = 58; pixel < DisplayHardware::LED_COUNT; ++pixel) {
+    assert(Adafruit_NeoPixel::last->pixels[pixel] != 0);
+  }
+  const unsigned int first_rainbow_frame = Adafruit_NeoPixel::last->show_count;
+  const uint32_t generation_during_animation = display.get_state_generation();
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->show_count == first_rainbow_frame);
+  assert(display.get_state_generation() == generation_during_animation);
+  now_ms += 67;
+  display.update();
+  assert(Adafruit_NeoPixel::last->show_count > first_rainbow_frame);
+  assert(display.get_state_generation() == generation_during_animation);
+  assert(display.set_show_mode(SHOW_OFF));
+  now_ms += 33;
+  display.update();
+  assert(Adafruit_NeoPixel::last->brightness == 255);
+  assert(display.get_show_mode() == SHOW_OFF);
+
+  const ble_show_mode_t effects[] = {
+      SHOW_SNAKE, SHOW_SPINNER, SHOW_SPARK, SHOW_RACE, SHOW_AUTO,
+  };
+  for (ble_show_mode_t effect : effects) {
+    assert(display.set_show_mode(effect));
+    now_ms += 33;
+    display.update();
+    assert(display.get_mode() == MODE_COUNTER);
+    assert(Adafruit_NeoPixel::last->brightness == 102);
+    assert(Adafruit_NeoPixel::last->pixels.size() == DisplayHardware::LED_COUNT);
+  }
+  assert(display.get_show_mode() == SHOW_AUTO);
+  const auto auto_rainbow_frame = Adafruit_NeoPixel::last->pixels;
+  for (uint8_t transition = 0; transition < 5; ++transition) {
+    now_ms += 12000;
+    display.update();
+  }
+  assert(Adafruit_NeoPixel::last->pixels == auto_rainbow_frame);
+  assert(display.get_show_mode() == SHOW_AUTO);
+  assert(display.set_show_mode(SHOW_OFF));
+  now_ms += 33;
+  display.update();
+  assert(display.get_mode() == MODE_COUNTER);
+  display.set_brightness(179);
+  assert(display.set_show_mode(SHOW_SNAKE));
+  display.set_power(false);
+  assert(display.get_show_mode() == SHOW_OFF);
+  display.set_power(true);
+  now_ms += 33;
+  display.update();
+  assert(display.get_mode() == MODE_COUNTER);
+
   TimerManager* timer = display.get_timer_manager();
   assert(timer->start(TIMER_UP, 2));
   assert(!display.start_led_test());
@@ -228,6 +293,10 @@ int main() {
   assert(timer->get_state() == TIMER_FINISHED);
   assert(!display.start_led_test());
   assert(timer->get_seconds() == 2);
+  if ((now_ms / 500) % 2 != 0) {
+    now_ms += 1000 - (now_ms % 1000);
+    display.update();
+  }
   bool found_red = false;
   for (uint32_t pixel : Adafruit_NeoPixel::last->pixels) {
     if (pixel) {
