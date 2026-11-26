@@ -51,7 +51,7 @@ int main() {
 
   response.clear();
   assert(commands.process_command("INFO"));
-  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW|Boot=4A92C013\n") !=
+  assert(response.find("Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW,SCOREBOARD|Boot=4A92C013\n") !=
          std::string::npos);
   assert(commands.process_command("COLOR:FF00AA"));
   uint8_t red, green, blue;
@@ -68,7 +68,8 @@ int main() {
   assert(response.find("|Clock=") != std::string::npos);
   assert(response.find("|Diagnostic=off|OTA=") != std::string::npos);
   assert(response.find(
-      "|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF\n") != std::string::npos);
+      "|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF|ScoreLeft=0|ScoreRight=0"
+      "|ScoreColorLeft=0000FF|ScoreColorRight=00FF00\n") != std::string::npos);
   response.clear();
   commands.publish_state_event();
   assert(response.find("EVENT:4A92C013:1|Device=") == 0);
@@ -115,12 +116,64 @@ int main() {
   assert(display.get_state_generation() == generation_during_show);
   response.clear();
   assert(commands.process_command("STATUS"));
-  assert(response.find("|Show=SNAKE\n") != std::string::npos);
+  assert(response.find("|Show=SNAKE|") != std::string::npos);
   response.clear();
   commands.publish_state_event();
-  assert(response.find("|Show=SNAKE\n") != std::string::npos);
+  assert(response.find("|Show=SNAKE|") != std::string::npos);
   assert(commands.process_command("SHOW:STOP"));
   assert(display.get_show_mode() == SHOW_OFF);
+
+  response.clear();
+  assert(commands.process_command("@101:SCORE:SET:7:12"));
+  assert(response == "@101:OK:SCORE:7:12\n");
+  assert(display.get_mode() == MODE_SCOREBOARD);
+  assert(commands.process_command("SCORE:LEFT:INC"));
+  assert(commands.process_command("SCORE:LEFT:DEC"));
+  assert(commands.process_command("SCORE:RIGHT:INC"));
+  assert(commands.process_command("SCORE:RIGHT:DEC"));
+  assert(display.score(true) == 7 && display.score(false) == 12);
+  assert(commands.process_command("SCORE:COLOR:LEFT:123456"));
+  assert(commands.process_command("SCORE:COLOR:RIGHT:abcdef"));
+  assert(display.score_color(true) == 0x123456 && display.score_color(false) == 0xABCDEF);
+  assert(commands.process_command("SCORE:RESET"));
+  assert(display.score(true) == 0 && display.score(false) == 0);
+  assert(display.score_color(true) == 0x123456 && display.score_color(false) == 0xABCDEF);
+  display.get_color(&red, &green, &blue);
+  assert(red == 255 && green == 0 && blue == 170);
+  const uint32_t score_generation = display.get_state_generation();
+  assert(commands.process_command("SCORE:RESET"));
+  assert(display.get_state_generation() == score_generation);
+  const char* invalid_score[] = {
+      "SCORE:SET:-1:0", "SCORE:SET:100:0", "SCORE:SET:0:100",
+      "SCORE:SET:X:1", "SCORE:SET:1:1:1", "SCORE:MIDDLE:INC",
+      "SCORE:LEFT:DEC", "SCORE:COLOR:MIDDLE:123456",
+      "SCORE:COLOR:LEFT:12345G"
+  };
+  for (const char* command : invalid_score) {
+    assert(!commands.process_command(command));
+    assert(display.get_state_generation() == score_generation);
+  }
+  assert(commands.process_command("SCORE:SET:99:99"));
+  assert(!commands.process_command("SCORE:RIGHT:INC"));
+  response.clear();
+  assert(commands.process_command("@102:STATUS"));
+  assert(response.find("@102:STATUS:") == 0);
+  assert(response.find("|Mode=SCOREBOARD|") != std::string::npos);
+  assert(response.find("|ScoreLeft=99|ScoreRight=99|ScoreColorLeft=123456|ScoreColorRight=ABCDEF") != std::string::npos);
+  response.clear();
+  commands.publish_state_event();
+  assert(response.find("EVENT:") == 0);
+  assert(response.find("|ScoreLeft=99|ScoreRight=99|") != std::string::npos);
+  commands.client_disconnected();
+  assert(display.score(true) == 99 && display.score(false) == 99);
+  assert(commands.process_command("MODE:TIME"));
+  assert(commands.process_command("SCORE:COLOR:LEFT:000001"));
+  assert(display.get_mode() == MODE_TIME);
+  assert(commands.process_command("SCORE:LEFT:DEC"));
+  assert(display.get_mode() == MODE_SCOREBOARD);
+  assert(commands.process_command("COUNTER:5"));
+  assert(display.get_mode() == MODE_COUNTER);
+  assert(display.score(true) == 98 && display.score(false) == 99);
 
   assert(commands.process_command("SHOW:RAINBOW"));
   assert(commands.process_command("TIMER:STATUS"));
@@ -209,6 +262,11 @@ int main() {
   now_ms += 1000;
   display.update();
   assert(display.get_timer_manager()->get_state() == TIMER_FINISHED);
+  assert(commands.process_command("SCORE:RESET"));
+  assert(display.get_timer_manager()->get_state() == TIMER_FINISHED);
+  now_ms += 33;
+  display.update();
+  assert(display.get_mode() == MODE_TIMER);
   assert(commands.process_command("STATUS"));
   assert(response.find("TIMER:FINISHED:DOWN:00:00") != std::string::npos);
   assert(commands.process_command("TIMER:STOP"));
@@ -218,6 +276,8 @@ int main() {
   assert(display.counter_counts_up());
   assert(display.counter_target() == 9999);
   assert(display.get_counter() == 0);
+  assert(display.score(true) == 0 && display.score(false) == 0);
+  assert(display.score_color(true) == 0x0000FF && display.score_color(false) == 0x00FF00);
   assert(!response.empty());
 
   assert(commands.process_command("TIMER:START:DOWN:1"));

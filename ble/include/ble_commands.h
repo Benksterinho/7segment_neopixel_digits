@@ -8,6 +8,7 @@ typedef enum {
     MODE_TIMER = 3,
     MODE_TEMP = 4,
     MODE_CO2 = 5,
+    MODE_SCOREBOARD = 6,
     MODE_MAX
 } ble_display_mode_t;
 

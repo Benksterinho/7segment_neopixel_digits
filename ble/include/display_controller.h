@@ -72,6 +72,7 @@ public:
      * Get current mode
      */
     ble_display_mode_t get_mode() const;
+    ble_display_mode_t get_persisted_mode() const;
     bool set_show_mode(ble_show_mode_t mode);
     ble_show_mode_t get_show_mode() const;
     const char* get_show_mode_string() const;
@@ -96,6 +97,12 @@ public:
     bool counter_counts_up() const;
     uint16_t counter_target() const;
     bool restore_counter(uint16_t value, bool count_up, uint16_t target);
+    uint8_t score(bool left) const;
+    uint32_t score_color(bool left) const;
+    void set_scores(uint8_t left, uint8_t right);
+    bool step_score(bool left, bool increment);
+    void set_score_color(bool left, uint32_t color);
+    void reset_scoreboard();
 
     /**
      * Set current time (from NTP or app)
@@ -143,9 +150,12 @@ private:
     uint8_t _color_r, _color_g, _color_b;
     uint8_t _brightness;
     ble_display_mode_t _mode;
+    ble_display_mode_t _persisted_mode;
     uint16_t _counter;
     uint16_t _counter_target;
     bool _counter_up;
+    uint8_t _score_left, _score_right;
+    uint32_t _score_color_left, _score_color_right;
     bool _power_on;
     uint32_t _last_update_ms;
     TimerManager* _timer;
@@ -172,12 +182,14 @@ private:
     uint8_t _last_brightness;
     bool _last_frame_valid;
     bool _last_frame_off;
+    bool _last_frame_scoreboard;
     uint32_t _state_generation;
 
     // Rendering helpers
     void _render_text(const char* text, uint32_t color, uint8_t brightness);
     void _render_time();
     void _render_counter();
+    void _render_scoreboard();
     void _render_timer();     // Phase 2
     void _render_off();
     void _update_show(uint32_t now);

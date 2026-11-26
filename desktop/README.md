@@ -31,13 +31,14 @@ and macOS have connected to the ESP32-C3 using Bleak.
 
 1. Select **Scan**, choose the intended display, and select **Connect**.
    The interface reads its status without changing settings.
-2. Use the **Timer**, **Counter**, **Display**, and **Show** tabs to access controls.
+2. Use the **Timer**, **Counter**, **Scoreboard**, **Display**, and **Show** tabs to access controls.
    Switching tabs does not change the device mode. The header power icon controls
    the display using its last reported power state.
    Starting a timer replaces any current timer; a confirmation appears when
    the last reported timer is running, paused, or finished. A zero-duration
    count-up has no selected target. A finished timer flashes until
-   acknowledged with **Stop / acknowledge** or another mode is selected.
+   acknowledged with **Stop / acknowledge** or another normal mode is selected.
+   A finished timer retains display priority over Scoreboard until acknowledged.
 3. **Sync clock** sets the display clock from the computer; **Show clock**
    selects clock mode. The device shows `----` until its clock is set.
    **Power off** blanks the LEDs but does not stop a running timer.
@@ -45,7 +46,8 @@ and macOS have connected to the ESP32-C3 using Bleak.
    or stops the current effect. The ESP32 renders the effect locally; the
    virtual display reports the authoritative effect name instead of simulating
    frames. A running timer continues underneath Show. Accepted normal
-   state-changing commands and power-off end Show; the display returns to its
+   state-changing commands and power-off end Show; Scoreboard color changes
+   leave Show active. The display returns to its
    current normal state. Show brightness is capped by firmware without
    changing the saved brightness.
 5. Set the **Brightness (%)** slider from 0% to 100%, then select **Apply
@@ -88,6 +90,32 @@ For physical use, follow the
 [hardware checklist](../docs/hw_checklist.md) and use a suitable LED power
 source, not USB power for the LED chain.
 
+### Scoreboard
+
+The normal **Scoreboard** tab controls generic Left and Right scores from 0 to
+99. Use the prominent `+` and smaller `−` buttons, or enter two starting
+values and choose **Set scoreboard**. Entered values are drafts until
+submitted; the large preview and score labels use device-confirmed state.
+**Show scoreboard** selects the mode; **Reset scores** sets both to zero
+without changing colors. The boundary buttons are disabled at 0 and 99.
+
+Left and Right have independent color pickers, initially blue (`#0000FF`) and
+green (`#00FF00`), not fixed semantic labels. Apply each color separately.
+The neutral colon and all digits use global display brightness; neither side
+changes the normal display color. Single-digit values have a dark tens digit,
+including zero. Power off blanks the physical LEDs but preserves state; power
+on restores Scoreboard if it remains the current mode. An active Show effect
+or LED diagnostic has its existing precedence. A running timer continues and
+takes the display on completion. Scoreboard settings survive BLE reconnect but
+reset to defaults on firmware reboot; the last non-Scoreboard mode is restored
+when normal settings persistence is enabled.
+
+Controls wait for authoritative STATUS reconciliation before another
+Scoreboard action. If a score step times out, the outcome is uncertain and the
+app requests STATUS instead of replaying the step. The new desktop supports
+older protocol-v2 firmware with Scoreboard controls disabled; older desktop
+versions cannot parse the new snapshots, so update both sides together.
+
 On Linux, scan results may include compatible devices cached by BlueZ as
 **previously seen; availability unknown**. These entries are not proof that
 the device is currently in range. Select the intended display and connect
@@ -115,6 +143,13 @@ Run the mock tests from the repository root:
 ```sh
 PYTHONPATH=desktop .venv/bin/python -m unittest discover -s desktop/tests -v
 ```
+
+For this Scoreboard source change, the offline macOS desktop suite was run
+using the existing `.venv_mac`; firmware host tests use fake hardware and are
+not an ESP32 firmware build. Firmware compilation, exact size/OTA headroom,
+OTA, upload, and physical display tests are deferred. Earlier hardware claims
+below refer to prior firmware, not this Scoreboard change. See the
+[firmware Scoreboard acceptance checklist](../ble/README.md#deferred-scoreboard-acceptance).
 
 The event/revision protocol requires matching protocol-v2 desktop and BLE
 firmware advertising `TXID`. The desktop reports incompatible older firmware rather than

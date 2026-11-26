@@ -79,6 +79,7 @@ private:
     bool _handle_brightness(const char* data);
     bool _handle_mode(const char* data);
     bool _handle_counter(const char* data);
+    bool _handle_score(const char* data);
     bool _handle_power(const char* data);
     bool _handle_show(const char* data);
     bool _handle_info(const char* data);

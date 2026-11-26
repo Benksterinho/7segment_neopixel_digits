@@ -21,6 +21,7 @@ void configTzTime(const char*, const char*) {}
 static uint32_t fake_revision;
 static CommandHandler* fake_handler;
 static bool fake_disconnected;
+static bool fake_connected;
 static unsigned sent_messages;
 static std::string last_message;
 BLEManager::BLEManager() {}
@@ -33,7 +34,7 @@ void BLEManager::update() {
     fake_handler->client_disconnected();
   }
 }
-bool BLEManager::is_connected() const { return false; }
+bool BLEManager::is_connected() const { return fake_connected; }
 uint32_t BLEManager::boot_id() const { return 0x4A92C013; }
 void BLEManager::diagnostics(char* out, size_t size) const {
   snprintf(out, size, "DIAGLOG:Reset=BROWNOUT|Disc=2|LastReason=520|NotifyFail=0|Uptime=9|Peers=1");
@@ -182,6 +183,45 @@ int main() {
   assert(g_command_handler->process_command("OTA:DISABLE"));
   loop();
   assert(g_command_handler->ota_state() == OTA_OFF);
+  assert(g_command_handler->process_command("MODE:COUNTER"));
+  loop();
+  fake_connected = true;
+  const uint32_t before_score = fake_revision;
+  assert(g_command_handler->process_command("SCORE:SET:12:7"));
+  loop();
+  assert(fake_revision == before_score + 1);
+  assert(last_message.find("EVENT:4A92C013:") == 0);
+  assert(last_message.find("|ScoreLeft=12|ScoreRight=7|") != std::string::npos);
+  assert(g_command_handler->process_command("SCORE:SET:12:7"));
+  const unsigned before_noop_loop = sent_messages;
+  loop();
+  assert(fake_revision == before_score + 1);
+  assert(sent_messages == before_noop_loop);
+  assert(!g_command_handler->process_command("SCORE:SET:100:7"));
+  loop();
+  assert(fake_revision == before_score + 1);
+  assert(g_command_handler->process_command("SCORE:COLOR:LEFT:123456"));
+  loop();
+  assert(fake_revision == before_score + 2);
+  assert(g_command_handler->process_command("BRIGHT:77"));
+  loop();
+  now_ms += 2000;
+  loop();
+  assert(saved.mode == MODE_COUNTER && saved.brightness == 77);
+  fake_disconnected = true;
+  fake_connected = false;
+  loop();
+  assert(g_display_controller->score(true) == 12 && g_display_controller->score(false) == 7);
+  delete g_command_handler;
+  delete g_ble_manager;
+  delete g_display_controller;
+  g_state_dirty = false;
+  g_ota_initialized = false;
+  setup();
+  assert(g_display_controller->get_mode() == MODE_COUNTER);
+  assert(g_display_controller->get_brightness() == 77);
+  assert(g_display_controller->score(true) == 0 && g_display_controller->score(false) == 0);
+  assert(g_display_controller->score_color(true) == 0x0000FF);
   delete g_command_handler;
   delete g_ble_manager;
   delete g_display_controller;

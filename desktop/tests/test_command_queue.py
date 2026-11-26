@@ -121,6 +121,19 @@ class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.transport.commands.count("COUNTER:NEXT"), 1)
         self.assertIn("STATUS", self.transport.commands)
 
+    async def test_score_step_timeout_reconciles_without_retry(self):
+        self.transport.hold_command = "SCORE:LEFT:INC"
+        with self.assertRaises(CommandTimeout):
+            await self.worker.execute("SCORE:LEFT:INC", timeout=0.01)
+        for _ in range(10):
+            if "STATUS" in self.transport.commands:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(self.transport.commands.count("SCORE:LEFT:INC"), 1)
+        self.assertIn("STATUS", self.transport.commands)
+        self.assertGreater(self.transport.transactions[0], 0)
+        self.assertNotEqual(self.transport.transactions[0], self.transport.transactions[-1])
+
     async def test_late_response_cannot_complete_later_same_command(self):
         self.transport.hold_command = "POWER:OFF"
         with self.assertRaises(CommandTimeout):

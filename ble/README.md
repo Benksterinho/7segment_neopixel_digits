@@ -1,8 +1,18 @@
 # BLE facilitator display
 
 This independent ESP32-C3 firmware provides a clock, a manual game counter,
-and an automatic timer controlled using BLE UART text commands. It does not
+an automatic timer, and a generic two-sided Scoreboard controlled using BLE
+UART text commands. It does not
 provide MQTT, Home Assistant, or sensor modes.
+
+> **Scoreboard verification boundary:** Scoreboard source and automated host
+> tests have been added, but this version has not been compiled for ESP32,
+> uploaded, tested over OTA, or physically verified. Its binary size and OTA
+> headroom are unknown until a later compile. Historical measurements below
+> apply only to earlier builds, not the Scoreboard version. It is not
+> release-ready.
+> Linux pickup and acceptance steps are in the
+> [Scoreboard handover](../docs/scoreboard-linux-handover.md).
 
 The BLE transport uses NimBLE-Arduino and the Nordic UART Service UUIDs.
 For facilitator controls without typing commands, see the
@@ -149,6 +159,7 @@ COLOR:FF0080
 BRIGHT:150
 MODE:TIME
 MODE:COUNTER
+MODE:SCOREBOARD
 MODE:TIMER
 MODE:OFF
 POWER:ON
@@ -182,6 +193,8 @@ per-boot identifier. `STATUS` is a complete authoritative snapshot including
 display/timer state, configured counter direction and target, saved timer
 setting, clock-set state, diagnostic state, authoritative OTA state, and
 selected Show Mode.
+Scoreboard-capable snapshots additionally include `ScoreLeft`, `ScoreRight`,
+`ScoreColorLeft`, and `ScoreColorRight`, even when another mode is active.
 `DIAGLOG` is a read-only diagnostic for use without USB serial: it reports
 the last reset reason (`POWERON`, `BROWNOUT`, `SW`, `PANIC`, `INT_WDT`,
 `TASK_WDT`, `WDT`, `OTHER`), the number of BLE disconnects, the last
@@ -190,8 +203,8 @@ the last disconnect, and the number of connected peers. Notifications are
 sent only to the connection that issued the command, and a new connection
 disconnects any stale peer. Counters live in RTC memory, survive resets, and are
 cleared on power-on. The desktop app logs the line after connecting.
-`RESET` restores defaults and
-clears only the BLE settings namespace; it does not reboot the board.
+`RESET` restores defaults, including volatile Scoreboard scores and colors,
+and clears only the BLE settings namespace; it does not reboot the board.
 
 ### Show Mode
 
@@ -207,9 +220,9 @@ off.
 
 Show is a temporary rendering overlay. A running timer continues in the
 background; `SHOW:STOP` restores the current underlying mode and timer value.
-Accepted normal state-changing commands end Show; read-only queries and
-rejected commands do not. Counter operations select Counter when they preempt
-Show. `POWER:OFF` stops Show and blanks the LEDs without stopping or resetting
+Accepted normal state-changing commands end Show; read-only queries, rejected
+commands, and Scoreboard color changes do not. Counter operations select
+Counter when they preempt Show. `POWER:OFF` stops Show and blanks the LEDs without stopping or resetting
 the timer/counter/clock; `POWER:ON` restores the normal display. The effects
 respect the configured brightness up to 255/255 and do not alter the saved
 normal brightness.
@@ -247,11 +260,15 @@ and `TXID` capabilities. A firmware without those capabilities is reported
 as incompatible rather than silently falling back to polling. Show Mode is an
 additive `SHOW` capability; the desktop keeps other controls available on an
 older v2 device and disables the Show controls when that capability is absent.
+Scoreboard similarly advertises `SCOREBOARD`. The updated desktop supports
+older v2 snapshots and disables Scoreboard when unsupported. An older desktop
+with a fixed snapshot parser cannot parse the expanded firmware snapshots:
+update firmware and desktop together.
 
 Example INFO:
 
 ```text
-@2:INFO:Device=BLE_7SEG_C3|Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW|Boot=4A92C013
+@2:INFO:Device=BLE_7SEG_C3|Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW,SCOREBOARD|Boot=4A92C013
 ```
 
 STATUS and EVENT carry the same complete state fields. EVENT is emitted only
@@ -260,8 +277,8 @@ message every second. The desktop locally projects the running timer between
 state updates.
 
 ```text
-@3:STATUS:4A92C013:42|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:RUNNING:DOWN:05:00|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF
-EVENT:4A92C013:43|Device=BLE_7SEG_C3|Mode=TIMER|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:PAUSED:DOWN:04:52|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=SNAKE
+@3:STATUS:4A92C013:42|Device=BLE_7SEG_C3|Mode=SCOREBOARD|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:STOPPED:DOWN:00:00|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF|ScoreLeft=7|ScoreRight=12|ScoreColorLeft=0000FF|ScoreColorRight=00FF00
+EVENT:4A92C013:43|Device=BLE_7SEG_C3|Mode=SCOREBOARD|Color=FF00FF|Bright=150|Counter=3|Power=on|TIMER:STOPPED:DOWN:00:00|CounterDirection=UP|CounterTarget=10|TimerSetting=DOWN:300|Clock=set|Diagnostic=off|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF|ScoreLeft=8|ScoreRight=12|ScoreColorLeft=0000FF|ScoreColorRight=00FF00
 ```
 
 The unsigned 32-bit revision advances once per meaningful state transition
@@ -269,7 +286,7 @@ within a boot. It is not persisted; the 32-bit boot identifier distinguishes
 restarts, and revision comparisons use wrap-safe ordering only within one boot.
 Timer progression and animation frames do not advance the revision. Events
 cover timer configuration/lifecycle/completion/acknowledgement, selected Show
-Mode, mode, counter, display power/color/brightness, clock synchronization,
+Mode, mode, counter, Scoreboard scores/colors, display power/color/brightness, clock synchronization,
 and LED-test start/stop/expiry. AUTO's internal effect changes are rendering
 state, not events.
 STATUS reconciles missed or inconsistent events and establishes the baseline
@@ -297,6 +314,60 @@ the test. A disconnect stops the test on the main loop, restores the normal
 display, and advances the state revision; the next STATUS reports
 `Diagnostic=off`. No disconnect event is sent to the departed client, and a
 normal running timer is not stopped.
+
+### Scoreboard
+
+```text
+SCORE:SET:7:12
+SCORE:LEFT:INC
+SCORE:LEFT:DEC
+SCORE:RIGHT:INC
+SCORE:RIGHT:DEC
+SCORE:RESET
+SCORE:COLOR:LEFT:0000FF
+SCORE:COLOR:RIGHT:00FF00
+SCORE:SHOW
+```
+
+LEFT and RIGHT are generic positions, not fixed colors or names. Each score is
+an integer from 0 to 99; invalid values and steps beyond either boundary are
+rejected, not wrapped. `SET`, `SHOW`, `RESET`, and successful steps select
+Scoreboard; `MODE:SCOREBOARD` also selects it. Color commands change only the
+chosen side without selecting the mode. `RESET` sets both scores to zero and
+preserves colors and other settings. Commands return `OK:SCORE:<left>:<right>`
+with the normal optional TXID echo; STATUS/EVENT, not this reply, are
+authoritative. Steps are non-idempotent: a timeout has an uncertain outcome,
+so reconcile with STATUS rather than retrying.
+
+The display uses the two left and two right digits with a muted neutral colon.
+Each side shows its ones digit, including zero, and blanks its tens digit below
+10. For example, 7:12 displays `_7:12` and 0:5 displays `_0:_5`, where `_`
+means LEDs off. Default left RGB is `0000FF`, right is `00FF00`, and the
+separator is `202020`, all under the existing global brightness. Colors do not
+change the normal display color. Power off preserves Scoreboard state, and
+power on restores it if it remains the selected mode. LED diagnostics and Show
+retain their normal precedence; other controls end diagnostics as before.
+Timer Start, Counter operations, or Clock selection take the display. A running
+timer remains active; when it finishes it reclaims the display, and an already
+finished timer does so again until acknowledged. Score commands do not reset
+the timer. OTA mode and BLE disconnect do not reset Scoreboard state.
+
+Scores and side colors are not persisted. A reboot restores scores to zero and
+default colors, and restores the last selected non-Scoreboard mode when NVS
+persistence is enabled. Other normal settings continue to be saved.
+
+### Deferred Scoreboard acceptance
+
+1. Compile the base and Scoreboard builds, record both binary sizes, the OTA
+   partition size, size delta, and remaining headroom; upload the firmware.
+2. Connect the desktop and confirm 0:0, the default side colors, blank tens,
+   visible zeros, and neutral colon on the physical display.
+3. Exercise 9→10 and 10→9 on each side, boundaries 0/99, and 42:7; change
+   both colors and reset while confirming the colors remain.
+4. Disconnect/reconnect and confirm state recovery; test power off/on,
+   diagnostics restoration, and Timer/Counter/Clock/Show/Scoreboard switching.
+5. Perform at least 50 mixed score operations and record BLE disconnects and
+   reasons. Perform OTA and retest after reboot, including volatile state.
 
 ### Manual counter
 

@@ -11,7 +11,7 @@ from ble_transport import BleTransport, ConnectionLost, DeviceError
 from command_queue import CommandTimeout, CommandWorker, ProtocolIncompatible
 from device_state import DeviceState
 from protocol import Status, brightness_command, brightness_percent, color_command, counter_start
-from protocol import ProtocolMessage, show_command, timer_start
+from protocol import ProtocolMessage, score_color_command, score_set, score_step, show_command, timer_start
 
 
 STATUS_POLL_INTERVAL = 20.0
@@ -36,6 +36,13 @@ class Facilitator:
         self.controls = []
         self.show_controls = []
         self.show_supported = False
+        self.score_supported = False
+        self.score_pending = False
+        self.score_reconciling = False
+        self.score_color_pending: str | None = None
+        self.score_color_dirty = {"LEFT": False, "RIGHT": False}
+        self.syncing_score_colors = False
+        self.score_controls = []
         self.build()
         ui.context.client.on_delete(self.close)
         ui.timer(STATUS_POLL_INTERVAL, self.poll, immediate=False)
@@ -295,6 +302,14 @@ class Facilitator:
                     padding: 0;
                 }
                 .control-card.counter-content { max-width: 600px; }
+                .scoreboard-sides { display: flex; flex-wrap: wrap; gap: 16px; width: 100%; }
+                .scoreboard-side { flex: 1 1 210px; min-width: 0; gap: 8px; }
+                .scoreboard-value { font-size: 30px; font-weight: 700; }
+                .scoreboard-actions { display: flex; align-items: center; gap: 10px; }
+                .q-btn.score-minus { width: 48px; min-width: 48px; height: 42px; }
+                .q-btn.score-plus { width: 64px; min-width: 64px; height: 52px; }
+                .score-preview { display: flex; flex-wrap: nowrap; gap: 0; white-space: pre; }
+                .score-preview .display-value { white-space: pre; }
                 .control-tabs .diagnostics-tab { color: var(--muted); }
                 .control-tabs .diagnostics-tab.q-tab--active { color: #70baff; }
                 .card-heading { font-size: 17px; font-weight: 650; }
@@ -396,6 +411,11 @@ class Facilitator:
 
             with ui.column().classes("virtual-display"):
                 self.preview_value = ui.label("----").classes("display-value")
+                with ui.row().classes("score-preview") as self.score_preview:
+                    self.preview_left = ui.label(" 0").classes("display-value")
+                    self.preview_colon = ui.label(":").classes("display-value")
+                    self.preview_right = ui.label(" 0").classes("display-value")
+                self.score_preview.set_visibility(False)
                 self.preview_label = ui.label("NO DEVICE STATUS").classes("display-mode")
                 self.summary = ui.label(
                     "Connect to a display to see its status."
@@ -404,6 +424,7 @@ class Facilitator:
             with ui.tabs().classes("control-tabs") as tabs:
                 self.timer_tab = ui.tab("Timer")
                 counter_tab = ui.tab("Counter")
+                scoreboard_tab = ui.tab("Scoreboard")
                 display_tab = ui.tab("Display")
                 show_tab = ui.tab("Show")
                 self.diagnostics_tab = ui.tab("Diagnostics").classes("diagnostics-tab")
@@ -455,6 +476,53 @@ class Facilitator:
                         with ui.row().classes("action-row"):
                             self.add_button("Set counter", self.start_counter, "primary")
                             self.add_button("Next", lambda: self.command("COUNTER:NEXT"))
+
+                    with ui.tab_panel(scoreboard_tab).classes("control-card counter-content"):
+                        ui.label("Scoreboard").classes("card-heading")
+                        self.score_status = ui.label("Not connected").classes("card-status")
+                        self.score_values = {}
+                        self.score_inputs = {}
+                        self.score_colors = {}
+                        self.score_color_labels = {}
+                        self.score_step_buttons = {}
+                        with ui.row().classes("scoreboard-sides"):
+                            for side, default in (("LEFT", "#0000FF"), ("RIGHT", "#00FF00")):
+                                with ui.column().classes("scoreboard-side"):
+                                    ui.label(side.title()).classes("card-heading")
+                                    self.score_values[side] = ui.label("–").classes("scoreboard-value")
+                                    with ui.row().classes("scoreboard-actions"):
+                                        minus = ui.button(
+                                            "−", on_click=lambda e, s=side: self.change_score(s, False)
+                                        ).classes("action-button score-minus")
+                                        plus = ui.button(
+                                            "+", on_click=lambda e, s=side: self.change_score(s, True)
+                                        ).classes("action-button button-primary score-plus")
+                                        self.score_step_buttons[side] = (minus, plus)
+                                    self.score_inputs[side] = ui.number(
+                                        f"{side.title()} starting score", value=0,
+                                        min=0, max=99, precision=0,
+                                    ).props("outlined dense").classes("control-input")
+                                    with ui.row().classes("color-row"):
+                                        self.score_colors[side] = ui.color_input(
+                                            None, value=default, preview=True,
+                                            on_change=lambda e, s=side: self.score_color_changed(s),
+                                        ).props(f'aria-label="{side.title()} score color"').classes("color-input")
+                                        self.score_color_labels[side] = ui.label(default).classes("color-hex")
+                                        button = ui.button(
+                                            "Apply color", on_click=lambda e, s=side: self.apply_score_color(s)
+                                        ).classes("action-button")
+                                        self.score_controls.append(button)
+                        ui.label("Starting scores are unapplied until set.").classes("card-note")
+                        with ui.row().classes("action-row"):
+                            self.score_controls.append(ui.button(
+                                "Set scoreboard", on_click=self.set_scoreboard
+                            ).classes("action-button button-primary"))
+                            self.score_controls.append(ui.button(
+                                "Show scoreboard", on_click=lambda: self.score_action("SCORE:SHOW")
+                            ).classes("action-button"))
+                            self.score_controls.append(ui.button(
+                                "Reset scores", on_click=lambda: self.score_action("SCORE:RESET")
+                            ).classes("action-button"))
 
                     with ui.tab_panel(display_tab).classes("control-card"):
                         ui.label("Display").classes("card-heading")
@@ -594,6 +662,10 @@ class Facilitator:
 
     def update_preview(self) -> None:
         status = self.status
+        scoreboard = bool(status and status.mode == "SCOREBOARD" and status.show_mode == "OFF")
+        if hasattr(self, "score_preview"):
+            self.score_preview.set_visibility(scoreboard)
+            self.preview_value.set_visibility(not scoreboard)
         if status is None:
             self.preview_value.set_text("----")
             self.preview_value.style("color: #88949f")
@@ -604,6 +676,17 @@ class Facilitator:
         if status.show_mode != "OFF":
             value = "SHOW"
             label = f"SHOW MODE · {status.show_mode}"
+        elif scoreboard:
+            assert status.score_left is not None and status.score_right is not None
+            assert status.score_color_left is not None and status.score_color_right is not None
+            if hasattr(self, "score_preview"):
+                self.preview_left.set_text(f"{status.score_left:2d}")
+                self.preview_right.set_text(f"{status.score_right:2d}")
+                self.preview_left.style(f"color: #{status.score_color_left}")
+                self.preview_right.style(f"color: #{status.score_color_right}")
+                self.preview_colon.style("color: #808080")
+            value = f"{status.score_left:2d}:{status.score_right:2d}"
+            label = "SCOREBOARD" if status.power else "SCOREBOARD · POWER OFF"
         elif status.mode == "TIMER":
             value = status.timer_time
             label = f"TIMER · {status.timer_state}"
@@ -670,6 +753,24 @@ class Facilitator:
             control.set_enabled(
                 synchronized and not self.busy and self.show_supported
             )
+        if hasattr(self, "score_controls"):
+            score_ready = (
+                synchronized and not self.busy and self.score_supported
+                and not self.score_pending and not self.state.degraded
+                and self.status is not None and self.status.score_left is not None
+                and self.status.score_right is not None
+            )
+            for control in self.score_controls:
+                control.set_enabled(score_ready)
+            for side in ("LEFT", "RIGHT"):
+                self.score_inputs[side].set_enabled(score_ready)
+                self.score_colors[side].set_enabled(score_ready)
+                value = None if self.status is None else (
+                    self.status.score_left if side == "LEFT" else self.status.score_right
+                )
+                minus, plus = self.score_step_buttons[side]
+                minus.set_enabled(score_ready and value is not None and value > 0)
+                plus.set_enabled(score_ready and value is not None and value < 99)
         for control in (
             self.timer_direction, self.minutes, self.seconds, self.counter_direction,
             self.endpoint, self.color, self.brightness,
@@ -718,6 +819,12 @@ class Facilitator:
     def clear_status(self) -> None:
         self.state.disconnect()
         self.show_supported = False
+        if hasattr(self, "score_controls"):
+            self.score_supported = False
+            self.score_pending = False
+            self.score_reconciling = False
+            self.score_color_pending = None
+            self.score_status.set_text("Not connected")
         self.pending_power = None
         self.pending_ota = None
         self.power_response_received = False
@@ -805,6 +912,7 @@ class Facilitator:
                     "This display firmware is incompatible. Install protocol v2 firmware."
                 )
             self.show_supported = "SHOW" in info.capabilities
+            self.score_supported = "SCOREBOARD" in info.capabilities
             if self.show_supported:
                 try:
                     diag = await self.worker.execute("DIAGLOG", priority=0)
@@ -817,6 +925,13 @@ class Facilitator:
             if self.status is None:
                 raise ConnectionLost("Device synchronization did not provide STATUS.")
             self.color.set_value(f"#{self.status.color}")
+            if self.score_supported:
+                if self.status.score_left is None or self.status.score_right is None:
+                    raise ProtocolIncompatible("Scoreboard state missing from STATUS.")
+                self.score_inputs["LEFT"].set_value(self.status.score_left)
+                self.score_inputs["RIGHT"].set_value(self.status.score_right)
+                self.score_color_dirty = {"LEFT": False, "RIGHT": False}
+                self.sync_score_colors(self.status)
             self.brightness.set_value(brightness_percent(self.status.brightness))
             self.update_color_hex()
             self.update_brightness_label()
@@ -895,6 +1010,17 @@ class Facilitator:
             )
             if accepted:
                 self.render_status(message.snapshot.status)
+            if (
+                getattr(self, "score_pending", False)
+                and self.score_reconciling and message.kind == "STATUS"
+                and not self.state.degraded
+            ):
+                if self.score_color_pending is not None:
+                    self.score_color_dirty[self.score_color_pending] = False
+                self.sync_score_colors(self.status)
+                self.score_pending = False
+                self.score_reconciling = False
+                self.score_color_pending = None
             if getattr(self, "pending_ota", None) is not None:
                 ota_state = message.snapshot.status.ota_state
                 if (
@@ -930,6 +1056,17 @@ class Facilitator:
         self.display_status.set_text(
             f"Color: #{status.color} · Brightness: {brightness_percent(status.brightness)}%"
         )
+        if hasattr(self, "score_status"):
+            if status.score_left is None or status.score_right is None:
+                self.score_status.set_text("Scoreboard unavailable on this firmware")
+            else:
+                self.score_status.set_text("Scores confirmed by display")
+                for side, value in (("LEFT", status.score_left), ("RIGHT", status.score_right)):
+                    self.score_values[side].set_text(str(value))
+                if status.score_color_left and status.score_color_right:
+                    self.score_values["LEFT"].style(f"color: #{status.score_color_left}")
+                    self.score_values["RIGHT"].style(f"color: #{status.score_color_right}")
+                self.sync_score_colors(status)
 
     def handle_worker_error(self, error: Exception) -> None:
         self.log.warning(
@@ -1061,6 +1198,71 @@ class Facilitator:
             self.set_error(error)
             return
         await self.command(command)
+
+    def score_color_changed(self, side: str) -> None:
+        self.score_color_labels[side].set_text(
+            (self.score_colors[side].value or "").upper()
+        )
+        if not self.syncing_score_colors:
+            self.score_color_dirty[side] = True
+
+    def sync_score_colors(self, status: Status | None) -> None:
+        if status is None:
+            return
+        self.syncing_score_colors = True
+        try:
+            for side, color in (
+                ("LEFT", status.score_color_left), ("RIGHT", status.score_color_right)
+            ):
+                if color is not None and not self.score_color_dirty[side]:
+                    self.score_colors[side].set_value(f"#{color}")
+                    self.score_color_labels[side].set_text(f"#{color}")
+        finally:
+            self.syncing_score_colors = False
+
+    async def score_action(self, command: str, color_side: str | None = None) -> None:
+        worker = self.worker
+        if (
+            self.score_pending or not self.score_supported or self.busy
+            or worker is None or not self.transport.connected
+            or self.status is None or self.state.synchronizing or self.state.degraded
+        ):
+            return
+        self.score_pending = True
+        self.score_color_pending = color_side
+        self.update_controls()
+        await self.command(command)
+        if self.worker is worker and self.transport.connected and self.score_pending:
+            self.score_reconciling = True
+            worker.request_reconciliation(priority=0)
+            self.update_controls()
+
+    async def change_score(self, side: str, increment: bool) -> None:
+        if side not in ("LEFT", "RIGHT") or self.status is None:
+            return
+        value = self.status.score_left if side == "LEFT" else self.status.score_right
+        if value is None or (increment and value >= 99) or (not increment and value <= 0):
+            return
+        await self.score_action(score_step(side, increment))
+
+    async def set_scoreboard(self) -> None:
+        try:
+            command = score_set(
+                self.whole_number(self.score_inputs["LEFT"].value),
+                self.whole_number(self.score_inputs["RIGHT"].value),
+            )
+        except ValueError as error:
+            self.set_error(error)
+            return
+        await self.score_action(command)
+
+    async def apply_score_color(self, side: str) -> None:
+        try:
+            command = score_color_command(side, self.score_colors[side].value or "")
+        except ValueError as error:
+            self.set_error(error)
+            return
+        await self.score_action(command, side)
 
     async def sync_clock(self) -> None:
         await self.command(f"SYNC_TIME:{int(time.time())}")

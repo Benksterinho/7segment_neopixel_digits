@@ -2,7 +2,8 @@ import unittest
 
 from protocol import (
     brightness_command, brightness_percent, color_command, counter_start, parse_message,
-    parse_snapshot, parse_status, show_command, timer_start,
+    parse_snapshot, parse_status, score_color_command, score_set, score_step,
+    show_command, timer_start,
 )
 
 
@@ -153,6 +154,39 @@ class ProtocolTests(unittest.TestCase):
                 self.assertEqual(show_command(effect), f"SHOW:{effect}")
         with self.assertRaises(ValueError):
             show_command("UNKNOWN")
+
+    def test_scoreboard_snapshot_and_validation(self):
+        state = STATUS_V2.replace("Mode=TIMER", "Mode=SCOREBOARD") + (
+            "|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF"
+            "|ScoreLeft=7|ScoreRight=12|ScoreColorLeft=abcdef|ScoreColorRight=00FF00"
+        )
+        snapshot = parse_snapshot(state)
+        self.assertEqual((snapshot.status.score_left, snapshot.status.score_right), (7, 12))
+        self.assertEqual(snapshot.status.score_color_left, "ABCDEF")
+        self.assertEqual(parse_snapshot(state.replace("STATUS:", "EVENT:")).status, snapshot.status)
+        self.assertIsNone(parse_snapshot(STATUS_V2).status.score_left)
+        for invalid in (
+            state.replace("ScoreLeft=7", "ScoreLeft=100"),
+            state.replace("ScoreRight=12", "ScoreRight=-1"),
+            state.replace("ScoreColorLeft=abcdef", "ScoreColorLeft=xyzxyz"),
+            state.rsplit("|", 1)[0],
+            STATUS_V2.replace("Mode=TIMER", "Mode=SCOREBOARD"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse_snapshot(invalid)
+
+    def test_scoreboard_commands_validate_inputs(self):
+        self.assertEqual(score_set("7", "12"), "SCORE:SET:7:12")
+        self.assertEqual(score_step("LEFT", True), "SCORE:LEFT:INC")
+        self.assertEqual(score_step("RIGHT", False), "SCORE:RIGHT:DEC")
+        self.assertEqual(score_color_command("LEFT", "#aabbcc"), "SCORE:COLOR:LEFT:AABBCC")
+        for left, right in (("-1", "0"), ("100", "0"), ("0", "x"), ("", "0")):
+            with self.subTest(left=left, right=right), self.assertRaises(ValueError):
+                score_set(left, right)
+        with self.assertRaises(ValueError):
+            score_step("MIDDLE", True)
+        with self.assertRaises(ValueError):
+            score_color_command("RIGHT", "#12345G")
 
 
 if __name__ == "__main__":

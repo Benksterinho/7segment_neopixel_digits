@@ -23,6 +23,10 @@ class Status:
     ota_ip: str = "none"
     ota_error: str = "none"
     show_mode: str = "OFF"
+    score_left: int | None = None
+    score_right: int | None = None
+    score_color_left: str | None = None
+    score_color_right: str | None = None
 
 
 @dataclass(frozen=True)
@@ -49,7 +53,7 @@ class ProtocolMessage:
 
 def parse_status(line: str) -> Status:
     match = re.fullmatch(
-        r"INFO:Device=([^|]+)\|Mode=(TIME|COUNTER|TIMER|OFF)"
+        r"INFO:Device=([^|]+)\|Mode=(TIME|COUNTER|TIMER|OFF|SCOREBOARD)"
         r"\|Color=([0-9A-Fa-f]{6})\|Bright=(\d+)\|Counter=(\d+)"
         r"\|Power=(on|off)\|TIMER:(STOPPED|RUNNING|PAUSED|FINISHED)"
         r":(UP|DOWN):(\d{2}:\d{2})\|CounterDirection=(UP|DOWN)"
@@ -86,6 +90,22 @@ def parse_snapshot(line: str) -> DeviceSnapshot:
         raise ValueError(f"Invalid state revision: {line}")
 
     fields = body.split("|")
+    score_values: tuple[int, int, str, str] | None = None
+    if len(fields) == 20:
+        score_fields = fields[-4:]
+        score_match = re.fullmatch(
+            r"ScoreLeft=(\d+)\|ScoreRight=(\d+)"
+            r"\|ScoreColorLeft=([0-9A-Fa-f]{6})"
+            r"\|ScoreColorRight=([0-9A-Fa-f]{6})",
+            "|".join(score_fields),
+        )
+        if not score_match:
+            raise ValueError(f"Invalid Scoreboard state: {line}")
+        left, right, left_color, right_color = score_match.groups()
+        if int(left) > 99 or int(right) > 99:
+            raise ValueError(f"Invalid Scoreboard scores: {line}")
+        score_values = (int(left), int(right), left_color.upper(), right_color.upper())
+        del fields[-4:]
     show_mode = "OFF"
     if len(fields) == 16:
         show_field = fields.pop()
@@ -133,9 +153,15 @@ def parse_snapshot(line: str) -> DeviceSnapshot:
     clock_set = fields[clock_index][6:] == "set"
     diagnostic = fields[diagnostic_index][11:] == "on"
     status = parse_status(f"INFO:{legacy_body}")
+    if status.mode == "SCOREBOARD" and score_values is None:
+        raise ValueError(f"Missing Scoreboard state: {line}")
     status = replace(
         status, ota_state=ota_state, ota_ip=ota_ip, ota_error=ota_error,
         show_mode=show_mode,
+        score_left=score_values[0] if score_values else None,
+        score_right=score_values[1] if score_values else None,
+        score_color_left=score_values[2] if score_values else None,
+        score_color_right=score_values[3] if score_values else None,
     )
     return DeviceSnapshot(
         status=status,
@@ -248,6 +274,24 @@ def color_command(color: str) -> str:
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
         raise ValueError("Choose a valid RGB color.")
     return f"COLOR:{color[1:].upper()}"
+
+def score_set(left: str, right: str) -> str:
+    if any(not value.isascii() or not value.isdigit() or int(value) > 99
+           for value in (left, right)):
+        raise ValueError("Scores must be whole numbers from 0 to 99.")
+    return f"SCORE:SET:{int(left)}:{int(right)}"
+
+
+def score_step(side: str, increment: bool) -> str:
+    if side not in ("LEFT", "RIGHT"):
+        raise ValueError("Choose Left or Right.")
+    return f"SCORE:{side}:{'INC' if increment else 'DEC'}"
+
+
+def score_color_command(side: str, color: str) -> str:
+    if side not in ("LEFT", "RIGHT"):
+        raise ValueError("Choose Left or Right.")
+    return f"SCORE:COLOR:{side}:{color_command(color)[6:]}"
 
 
 def show_command(effect: str) -> str:

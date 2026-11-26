@@ -66,7 +66,7 @@ static bool same_state_marker(const StateMarker& a, const StateMarker& b) {
 
 static SavedDisplayState read_display_state() {
     SavedDisplayState state;
-    state.mode = g_display_controller->get_mode();
+    state.mode = g_display_controller->get_persisted_mode();
     state.counter = g_display_controller->get_counter();
     state.counter_target = g_display_controller->counter_target();
     state.counter_up = g_display_controller->counter_counts_up();

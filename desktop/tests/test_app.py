@@ -57,6 +57,106 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         ):
             setattr(self.app, name, MagicMock())
 
+    def prepare_scoreboard(self):
+        self.app.score_supported = True
+        self.app.score_pending = False
+        self.app.score_reconciling = False
+        self.app.score_color_pending = None
+        self.app.score_color_dirty = {"LEFT": False, "RIGHT": False}
+        self.app.syncing_score_colors = False
+        self.app.score_controls = [MagicMock()]
+        self.app.score_values = {side: MagicMock() for side in ("LEFT", "RIGHT")}
+        self.app.score_inputs = {side: MagicMock() for side in ("LEFT", "RIGHT")}
+        self.app.score_colors = {side: MagicMock() for side in ("LEFT", "RIGHT")}
+        self.app.score_color_labels = {side: MagicMock() for side in ("LEFT", "RIGHT")}
+        self.app.score_step_buttons = {
+            side: (MagicMock(), MagicMock()) for side in ("LEFT", "RIGHT")
+        }
+        self.app.score_status = MagicMock()
+        self.app.score_preview = MagicMock()
+        self.app.preview_left = MagicMock()
+        self.app.preview_right = MagicMock()
+        self.app.preview_colon = MagicMock()
+        line = STATUS.replace("Mode=TIMER", "Mode=SCOREBOARD") + (
+            "|OTA=OFF|OTA_IP=none|OTA_ERROR=none|Show=OFF"
+            "|ScoreLeft=7|ScoreRight=12|ScoreColorLeft=0000FF|ScoreColorRight=00FF00"
+        )
+        self.app.state.begin_connection()
+        self.app.state.accept_snapshot(parse_snapshot(line), "STATUS")
+        return line
+
+    async def test_scoreboard_actions_pending_and_authoritative_preview(self):
+        line = self.prepare_scoreboard()
+        self.app.score_inputs["LEFT"].value = 42
+        self.app.score_inputs["RIGHT"].value = 7
+        await self.app.set_scoreboard()
+        self.app.worker.execute.assert_awaited_once_with("SCORE:SET:42:7")
+        self.assertTrue(self.app.score_pending)
+        await self.app.change_score("LEFT", True)
+        self.assertEqual(self.app.worker.execute.await_count, 1)
+        self.app.update_preview()
+        self.app.preview_left.set_text.assert_called_with(" 7")
+        self.app.preview_right.set_text.assert_called_with("12")
+        updated = line.replace(":1|", ":2|").replace("ScoreLeft=7", "ScoreLeft=42")
+        updated = updated.replace("ScoreRight=12", "ScoreRight=7")
+        self.app.handle_message(parse_message(updated))
+        self.assertFalse(self.app.score_pending)
+        self.app.update_preview()
+        self.app.preview_left.set_text.assert_called_with("42")
+        self.app.preview_right.set_text.assert_called_with(" 7")
+
+    async def test_scoreboard_bounds_and_independent_color_commands(self):
+        line = self.prepare_scoreboard()
+        bounded = line.replace(":1|", ":2|").replace("ScoreLeft=7", "ScoreLeft=0")
+        bounded = bounded.replace("ScoreRight=12", "ScoreRight=99")
+        self.app.handle_message(parse_message(bounded))
+        self.app.update_controls()
+        self.app.score_step_buttons["LEFT"][0].set_enabled.assert_called_with(False)
+        self.app.score_step_buttons["RIGHT"][1].set_enabled.assert_called_with(False)
+        await self.app.change_score("LEFT", False)
+        await self.app.change_score("RIGHT", True)
+        self.app.worker.execute.assert_not_awaited()
+        self.app.score_colors["RIGHT"].value = "#123456"
+        await self.app.apply_score_color("RIGHT")
+        self.app.worker.execute.assert_awaited_once_with("SCORE:COLOR:RIGHT:123456")
+
+    async def test_scoreboard_step_timeout_keeps_pending_until_status(self):
+        line = self.prepare_scoreboard()
+        async def timeout(_command):
+            error = CommandTimeout("uncertain")
+            self.app.handle_worker_error(error)
+            raise error
+        self.app.worker.execute.side_effect = timeout
+        await self.app.change_score("LEFT", True)
+        self.app.worker.execute.assert_awaited_once_with("SCORE:LEFT:INC")
+        self.assertTrue(self.app.score_pending)
+        self.assertTrue(self.app.state.degraded)
+        self.app.worker.request_reconciliation.assert_called()
+        reconciled = line.replace(":1|", ":2|").replace("ScoreLeft=7", "ScoreLeft=8")
+        self.app.handle_message(parse_message(reconciled))
+        self.assertEqual(self.app.status.score_left, 8)
+        self.assertFalse(self.app.score_pending)
+
+    async def test_scoreboard_right_step_and_color_event_preserve_draft(self):
+        line = self.prepare_scoreboard()
+        self.app.score_color_dirty["LEFT"] = True
+        event = line.replace("STATUS:", "EVENT:").replace(":1|", ":2|")
+        event = event.replace("ScoreColorLeft=0000FF", "ScoreColorLeft=111111")
+        event = event.replace("ScoreColorRight=00FF00", "ScoreColorRight=222222")
+        self.app.handle_message(parse_message(event))
+        self.app.score_colors["LEFT"].set_value.assert_not_called()
+        self.app.score_colors["RIGHT"].set_value.assert_called_with("#222222")
+        await self.app.change_score("RIGHT", False)
+        self.app.worker.execute.assert_awaited_once_with("SCORE:RIGHT:DEC")
+
+    async def test_scoreboard_controls_disabled_without_capability(self):
+        self.prepare_scoreboard()
+        self.app.score_supported = False
+        self.app.update_controls()
+        self.app.score_controls[0].set_enabled.assert_called_with(False)
+        await self.app.change_score("LEFT", True)
+        self.app.worker.execute.assert_not_awaited()
+
     async def test_ui_actions_submit_to_worker_without_transport_writes(self):
         await self.app.command("COUNTER:NEXT")
         self.app.worker.execute.assert_awaited_once_with("COUNTER:NEXT")

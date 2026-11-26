@@ -65,6 +65,24 @@ class DeviceStateTests(unittest.TestCase):
         self.assertTrue(state.accept_snapshot(wrapped, "EVENT", 12.0))
         self.assertEqual(state.snapshot.revision, 1)
 
+    def test_scoreboard_reconnect_restores_authoritative_scores_and_colors(self):
+        state = DeviceState()
+        line = (
+            "STATUS:4A92C013:8|Device=BLE_7SEG_C3|Mode=SCOREBOARD|"
+            "Color=FF00FF|Bright=150|Counter=3|Power=on|"
+            "TIMER:STOPPED:DOWN:00:00|CounterDirection=UP|CounterTarget=10|"
+            "TimerSetting=DOWN:300|Clock=set|Diagnostic=off|OTA=OFF|"
+            "OTA_IP=none|OTA_ERROR=none|Show=OFF|ScoreLeft=12|ScoreRight=7|"
+            "ScoreColorLeft=123456|ScoreColorRight=ABCDEF"
+        )
+        state.begin_connection()
+        state.accept_snapshot(parse_snapshot(line), "STATUS")
+        state.disconnect()
+        state.begin_connection()
+        self.assertTrue(state.accept_snapshot(parse_snapshot(line), "STATUS"))
+        self.assertEqual((state.status.score_left, state.status.score_right), (12, 7))
+        self.assertEqual(state.status.score_color_right, "ABCDEF")
+
 
 if __name__ == "__main__":
     unittest.main()

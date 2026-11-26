@@ -57,6 +57,14 @@ static uint8_t hex_value(char c) {
   return static_cast<uint8_t>(c <= '9' ? c - '0' : c - 'A' + 10);
 }
 
+static bool parse_rgb(const char* data, uint32_t& rgb) {
+  if (!data || strlen(data) != 6 || strspn(data, "0123456789ABCDEF") != 6)
+    return false;
+  rgb = 0;
+  for (const char* p = data; *p; ++p) rgb = (rgb << 4) | hex_value(*p);
+  return true;
+}
+
 static bool parse_transaction(const char*& line, uint32_t& id) {
   id = 0;
   if (*line != '@') return true;
@@ -124,6 +132,7 @@ bool CommandHandler::_process_command(const char* line) {
   if (strcmp(command, "DIAG") != 0 && strcmp(command, "STATUS") != 0 &&
       strcmp(command, "INFO") != 0 && strcmp(command, "MODES") != 0 &&
       strcmp(command, "PING") != 0 && strcmp(command, "DIAGLOG") != 0 &&
+      strcmp(command, "SCORE") != 0 &&
       !(strcmp(command, "TIMER") == 0 && strcmp(data, "STATUS") == 0)) {
     _display->stop_led_test();
   }
@@ -138,6 +147,8 @@ bool CommandHandler::_process_command(const char* line) {
     handled = _handle_mode(data);
   } else if (strcmp(command, "COUNTER") == 0) {
     handled = _handle_counter(data);
+  } else if (strcmp(command, "SCORE") == 0) {
+    handled = _handle_score(data);
   } else if (strcmp(command, "POWER") == 0) {
     handled = _handle_power(data);
   } else if (strcmp(command, "SHOW") == 0) {
@@ -167,16 +178,19 @@ bool CommandHandler::_process_command(const char* line) {
     return false;
   }
 
+  if (handled && strcmp(command, "COUNTER") == 0) {
+    _display->set_mode(MODE_COUNTER);
+  }
   if (handled && show_active) {
     const bool normal_mutation =
         strcmp(command, "COLOR") == 0 || strcmp(command, "BRIGHT") == 0 ||
         strcmp(command, "MODE") == 0 || strcmp(command, "COUNTER") == 0 ||
+        (strcmp(command, "SCORE") == 0 && strncmp(data, "COLOR:", 6) != 0) ||
         strcmp(command, "POWER") == 0 ||
         (strcmp(command, "TIMER") == 0 && strcmp(data, "STATUS") != 0) ||
         strcmp(command, "SYNC_TIME") == 0 || strcmp(command, "RESET") == 0 ||
         (strcmp(command, "DIAG") == 0 && strcmp(data, "START") == 0);
     if (normal_mutation) {
-      if (strcmp(command, "COUNTER") == 0) _display->set_mode(MODE_COUNTER);
       _display->set_show_mode(SHOW_OFF);
     }
   }
@@ -247,17 +261,15 @@ bool CommandHandler::_handle_color(const char* data) {
     return false;
   }
 
-  if (strlen(data) != 6 || strspn(data, "0123456789ABCDEF") != 6) {
+  uint32_t rgb;
+  if (!parse_rgb(data, rgb)) {
     respond_error("COLOR", "Invalid format (use RRGGBB hex)");
     return false;
   }
 
-  const uint8_t r = static_cast<uint8_t>((hex_value(data[0]) << 4) |
-                                         hex_value(data[1]));
-  const uint8_t g = static_cast<uint8_t>((hex_value(data[2]) << 4) |
-                                         hex_value(data[3]));
-  const uint8_t b = static_cast<uint8_t>((hex_value(data[4]) << 4) |
-                                         hex_value(data[5]));
+  const uint8_t r = static_cast<uint8_t>(rgb >> 16);
+  const uint8_t g = static_cast<uint8_t>(rgb >> 8);
+  const uint8_t b = static_cast<uint8_t>(rgb);
   _display->set_color(r, g, b);
   respond_ok("COLOR", data);
   return true;
@@ -296,6 +308,10 @@ bool CommandHandler::_handle_mode(const char* data) {
     _display->set_mode(MODE_COUNTER);
     respond_ok("MODE", "COUNTER");
     return true;
+  } else if (strcmp(data, "SCOREBOARD") == 0) {
+    _display->set_mode(MODE_SCOREBOARD);
+    respond_ok("MODE", "SCOREBOARD");
+    return true;
   } else if (strcmp(data, "TIMER") == 0) {
     _display->set_mode(MODE_TIMER);
     respond_ok("MODE", "TIMER");
@@ -305,9 +321,83 @@ bool CommandHandler::_handle_mode(const char* data) {
     respond_ok("MODE", "OFF");
     return true;
   } else {
-    respond_error("MODE", "Unknown (TIME, COUNTER, TIMER, OFF)");
+    respond_error("MODE", "Unknown (TIME, COUNTER, SCOREBOARD, TIMER, OFF)");
     return false;
   }
+}
+
+bool CommandHandler::_handle_score(const char* data) {
+  if (strcmp(data, "SHOW") == 0 || strcmp(data, "RESET") == 0) {
+    if (strcmp(data, "RESET") == 0) _display->set_scores(0, 0);
+    _display->set_mode(MODE_SCOREBOARD);
+  } else if (strncmp(data, "SET:", 4) == 0) {
+    const char* separator = strchr(data + 4, ':');
+    char left_text[4];
+    if (!separator || separator == data + 4 ||
+        static_cast<size_t>(separator - (data + 4)) >= sizeof(left_text)) {
+      respond_error("SCORE", "Scores must be 0-99");
+      return false;
+    }
+    const size_t length = separator - (data + 4);
+    memcpy(left_text, data + 4, length);
+    left_text[length] = '\0';
+    unsigned long left, right;
+    if (!parse_unsigned(left_text, 99, left) ||
+        !parse_unsigned(separator + 1, 99, right)) {
+      respond_error("SCORE", "Scores must be 0-99");
+      return false;
+    }
+    _display->set_scores(static_cast<uint8_t>(left), static_cast<uint8_t>(right));
+    _display->set_mode(MODE_SCOREBOARD);
+  } else if (strncmp(data, "COLOR:", 6) == 0) {
+    const char* color = nullptr;
+    bool left;
+    if (strncmp(data + 6, "LEFT:", 5) == 0) {
+      left = true;
+      color = data + 11;
+    } else if (strncmp(data + 6, "RIGHT:", 6) == 0) {
+      left = false;
+      color = data + 12;
+    } else {
+      respond_error("SCORE", "Invalid side");
+      return false;
+    }
+    uint32_t rgb;
+    if (!parse_rgb(color, rgb)) {
+      respond_error("SCORE", "Invalid RGB");
+      return false;
+    }
+    _display->set_score_color(left, rgb);
+  } else {
+    bool left;
+    const char* action;
+    if (strncmp(data, "LEFT:", 5) == 0) {
+      left = true;
+      action = data + 5;
+    } else if (strncmp(data, "RIGHT:", 6) == 0) {
+      left = false;
+      action = data + 6;
+    } else {
+      respond_error("SCORE", "Invalid command or side");
+      return false;
+    }
+    const bool increment = strcmp(action, "INC") == 0;
+    if (!increment && strcmp(action, "DEC") != 0) {
+      respond_error("SCORE", "Invalid action");
+      return false;
+    }
+    if (!_display->step_score(left, increment)) {
+      respond_error("SCORE", "Score limit reached");
+      return false;
+    }
+    _display->set_mode(MODE_SCOREBOARD);
+  }
+  _display->stop_led_test();
+  char result[24];
+  snprintf(result, sizeof(result), "%u:%u", _display->score(true),
+           _display->score(false));
+  respond_ok("SCORE", result);
+  return true;
 }
 
 bool CommandHandler::_handle_counter(const char* data) {
@@ -315,7 +405,6 @@ bool CommandHandler::_handle_counter(const char* data) {
     respond_error("COUNTER", "Missing value");
     return false;
   }
-
   if (strcmp(data, "NEXT") == 0) {
     if (!_display->step_counter()) {
       respond_error("COUNTER", "End count reached");
@@ -410,7 +499,7 @@ bool CommandHandler::_handle_info(const char*) {
 }
 
 bool CommandHandler::_handle_modes(const char*) {
-  respond("MODES:TIME,COUNTER,TIMER,OFF");
+  respond("MODES:TIME,COUNTER,SCOREBOARD,TIMER,OFF");
   return true;
 }
 
@@ -450,6 +539,7 @@ bool CommandHandler::_handle_reset(const char*) {
   _display->set_brightness(DEFAULT_BRIGHTNESS);
   _display->set_color(DEFAULT_COLOR_R, DEFAULT_COLOR_G, DEFAULT_COLOR_B);
   _display->configure_counter(true, 9999);
+  _display->reset_scoreboard();
   _display->set_power(true);
   _display->get_timer_manager()->stop();
   _timer_direction = TIMER_DOWN;
@@ -473,7 +563,7 @@ bool CommandHandler::_handle_ping(const char*) {
 void CommandHandler::_send_info_string() {
   char response[128];
   snprintf(response, sizeof(response),
-           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW|Boot=%08lX",
+           "INFO:Device=%s|Protocol=2|Capabilities=EVENT,REVISION,TXID,OTA,SHOW,SCOREBOARD|Boot=%08lX",
            BLE_DEVICE_NAME, static_cast<unsigned long>(_ble->boot_id()));
   respond(response);
 }
@@ -487,10 +577,11 @@ void CommandHandler::_send_snapshot(const char* message_type) {
   _display->get_timer_manager()->get_status_string(timer, sizeof(timer));
   const char* display_fields = strncmp(display, "INFO:", 5) == 0
       ? display + 5 : display;
-  snprintf(
+  const int body_length = snprintf(
       body, sizeof(body),
       "%s|%s|CounterDirection=%s|CounterTarget=%u|TimerSetting=%s:%lu"
-      "|Clock=%s|Diagnostic=%s|OTA=%s|OTA_IP=%s|OTA_ERROR=%s|Show=%s",
+      "|Clock=%s|Diagnostic=%s|OTA=%s|OTA_IP=%s|OTA_ERROR=%s|Show=%s"
+      "|ScoreLeft=%u|ScoreRight=%u|ScoreColorLeft=%06lX|ScoreColorRight=%06lX",
       display_fields, timer, _display->counter_counts_up() ? "UP" : "DOWN",
       _display->counter_target(), _timer_direction == TIMER_UP ? "UP" : "DOWN",
       static_cast<unsigned long>(_timer_seconds),
@@ -502,10 +593,21 @@ void CommandHandler::_send_snapshot(const char* message_type) {
       _ota_state == OTA_ERROR ? "ERROR" : "OFF",
       _ota_ip[0] ? _ota_ip : "none",
       _ota_error[0] ? _ota_error : "none",
-      _display->get_show_mode_string());
-  snprintf(response, sizeof(response), "%s:%08lX:%lu|%s", message_type,
+      _display->get_show_mode_string(), _display->score(true),
+      _display->score(false),
+      static_cast<unsigned long>(_display->score_color(true)),
+      static_cast<unsigned long>(_display->score_color(false)));
+  if (body_length < 0 || static_cast<size_t>(body_length) >= sizeof(body)) {
+    Serial.println("ERROR: Snapshot body too long");
+    return;
+  }
+  const int response_length = snprintf(response, sizeof(response), "%s:%08lX:%lu|%s", message_type,
            static_cast<unsigned long>(_ble->boot_id()),
            static_cast<unsigned long>(_ble->state_revision()), body);
+  if (response_length < 0 || static_cast<size_t>(response_length) >= sizeof(response)) {
+    Serial.println("ERROR: Snapshot too long");
+    return;
+  }
   respond(response);
 }
 

@@ -10,6 +10,8 @@
 #include <cstring>
 
 namespace {
+constexpr uint32_t SCORE_COLOR_LEFT_DEFAULT = 0x0000FF;
+constexpr uint32_t SCORE_COLOR_RIGHT_DEFAULT = 0x00FF00;
 constexpr uint8_t SHOW_SNAKE_ROUTE[] = {
     4, 5, 6, 0, 1, 3, 2,
     11, 12, 13, 7, 8, 10, 9,
@@ -30,7 +32,11 @@ DisplayController::DisplayController()
       _segments(nullptr),
       _color_r(DEFAULT_COLOR_R), _color_g(DEFAULT_COLOR_G), _color_b(DEFAULT_COLOR_B),
       _brightness(DEFAULT_BRIGHTNESS), _mode(DEFAULT_DISPLAY_MODE),
+      _persisted_mode(DEFAULT_DISPLAY_MODE),
       _counter(0), _counter_target(9999), _counter_up(true),
+      _score_left(0), _score_right(0),
+      _score_color_left(SCORE_COLOR_LEFT_DEFAULT),
+      _score_color_right(SCORE_COLOR_RIGHT_DEFAULT),
       _power_on(true), _last_update_ms(0),
       _timer(nullptr), _show_mode(SHOW_OFF), _show_started_ms(0),
       _show_next_frame_ms(0), _show_prng(0x6D2B79F5), _show_hue(0),
@@ -41,7 +47,8 @@ DisplayController::DisplayController()
       _show_frame_changed(false), _led_test_active(false),
       _led_test_started_ms(0),
       _last_text{}, _last_color(0), _last_show_ms(0), _last_brightness(0),
-      _last_frame_valid(false), _last_frame_off(false), _state_generation(0) {
+      _last_frame_valid(false), _last_frame_off(false),
+      _last_frame_scoreboard(false), _state_generation(0) {
 }
 
 DisplayController::~DisplayController() {
@@ -91,7 +98,7 @@ void DisplayController::update() {
 
   if (_timer) {
     _timer->update();
-    if (_timer->get_state() == TIMER_FINISHED) _mode = MODE_TIMER;
+    if (_timer->get_state() == TIMER_FINISHED) set_mode(MODE_TIMER);
   }
 
   if (_led_test_active &&
@@ -122,6 +129,9 @@ void DisplayController::update() {
       break;
     case MODE_COUNTER:
       _render_counter();
+      break;
+    case MODE_SCOREBOARD:
+      _render_scoreboard();
       break;
     case MODE_TIMER:
       _render_timer();
@@ -164,16 +174,24 @@ uint8_t DisplayController::get_brightness() const {
 
 void DisplayController::set_mode(ble_display_mode_t mode) {
   const bool changed = _mode != mode;
-  if (mode != MODE_TIMER && _timer) {
+  if (mode != MODE_TIMER && mode != MODE_SCOREBOARD && _timer) {
     _timer->update();
     if (_timer->get_state() == TIMER_FINISHED) _timer->stop();
   }
   _mode = mode;
-  if (changed) ++_state_generation;
+  if (mode != MODE_SCOREBOARD) _persisted_mode = mode;
+  if (changed) {
+    _last_frame_valid = false;
+    ++_state_generation;
+  }
 }
 
 ble_display_mode_t DisplayController::get_mode() const {
   return _mode;
+}
+
+ble_display_mode_t DisplayController::get_persisted_mode() const {
+  return _persisted_mode;
 }
 
 bool DisplayController::set_show_mode(ble_show_mode_t mode) {
@@ -266,6 +284,45 @@ bool DisplayController::restore_counter(uint16_t value, bool count_up, uint16_t 
   return true;
 }
 
+uint8_t DisplayController::score(bool left) const {
+  return left ? _score_left : _score_right;
+}
+
+uint32_t DisplayController::score_color(bool left) const {
+  return left ? _score_color_left : _score_color_right;
+}
+
+void DisplayController::set_scores(uint8_t left, uint8_t right) {
+  if (_score_left == left && _score_right == right) return;
+  _score_left = left;
+  _score_right = right;
+  _last_frame_valid = false;
+  ++_state_generation;
+}
+
+bool DisplayController::step_score(bool left, bool increment) {
+  uint8_t& value = left ? _score_left : _score_right;
+  if ((increment && value == 99) || (!increment && value == 0)) return false;
+  value = static_cast<uint8_t>(increment ? value + 1 : value - 1);
+  _last_frame_valid = false;
+  ++_state_generation;
+  return true;
+}
+
+void DisplayController::set_score_color(bool left, uint32_t color) {
+  uint32_t& current = left ? _score_color_left : _score_color_right;
+  if (current == color) return;
+  current = color;
+  _last_frame_valid = false;
+  ++_state_generation;
+}
+
+void DisplayController::reset_scoreboard() {
+  set_scores(0, 0);
+  set_score_color(true, SCORE_COLOR_LEFT_DEFAULT);
+  set_score_color(false, SCORE_COLOR_RIGHT_DEFAULT);
+}
+
 bool DisplayController::set_time(time_t unix_timestamp) {
   const timeval tv = {unix_timestamp, 0};
   if (settimeofday(&tv, nullptr) != 0) {
@@ -320,6 +377,8 @@ const char* DisplayController::get_mode_string() const {
       return "TIME";
     case MODE_COUNTER:
       return "COUNTER";
+    case MODE_SCOREBOARD:
+      return "SCOREBOARD";
     case MODE_TIMER:
       return "TIMER";
     case MODE_OFF:
@@ -362,6 +421,7 @@ void DisplayController::_render_text(const char* text, uint32_t color,
   _last_show_ms = now;
   _last_frame_valid = true;
   _last_frame_off = false;
+  _last_frame_scoreboard = false;
 }
 
 void DisplayController::_render_time() {
@@ -383,6 +443,28 @@ void DisplayController::_render_counter() {
   _render_text(text, _strip->Color(_color_r, _color_g, _color_b), _brightness);
 }
 
+void DisplayController::_render_scoreboard() {
+  if (!_strip || !_segments) return;
+  const uint32_t now = millis();
+  if (_last_frame_valid && _last_frame_scoreboard &&
+      _last_brightness == _brightness && now - _last_show_ms < 1000) return;
+  _strip->setBrightness(_brightness);
+  _segments->setModule(0, _score_left >= 10 ? '0' + _score_left / 10 : ' ',
+                       _score_color_left);
+  _segments->setModule(1, '0' + _score_left % 10, _score_color_left);
+  _segments->setModule(2, ':', _strip->Color(32, 32, 32));
+  _segments->setModule(3, _score_right >= 10 ? '0' + _score_right / 10 : ' ',
+                       _score_color_right);
+  _segments->setModule(4, ' ', 0);
+  _segments->setModule(5, '0' + _score_right % 10, _score_color_right);
+  _strip->show();
+  _last_brightness = _brightness;
+  _last_show_ms = now;
+  _last_frame_valid = true;
+  _last_frame_off = false;
+  _last_frame_scoreboard = true;
+}
+
 void DisplayController::_render_off() {
   if (!_strip) return;
   const uint32_t now = millis();
@@ -395,6 +477,7 @@ void DisplayController::_render_off() {
   _last_show_ms = now;
   _last_frame_valid = true;
   _last_frame_off = true;
+  _last_frame_scoreboard = false;
 }
 
 void DisplayController::_update_show(uint32_t now) {
@@ -515,6 +598,7 @@ void DisplayController::_render_show(uint32_t now) {
   }
   _last_frame_valid = true;
   _last_frame_off = false;
+  _last_frame_scoreboard = false;
 }
 
 void DisplayController::_render_show_rainbow() {
