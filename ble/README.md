@@ -340,9 +340,10 @@ authoritative. Steps are non-idempotent: a timeout has an uncertain outcome,
 so reconcile with STATUS rather than retrying.
 
 The display uses the two left and two right digits with a muted neutral colon.
-Each side shows its ones digit, including zero, and blanks its tens digit below
-10. For example, 7:12 displays `_7:12` and 0:5 displays `_0:_5`, where `_`
-means LEDs off. Default left RGB is `0000FF`, right is `00FF00`, and the
+Single-digit scores, including zero, use the outer digit and leave the inner
+digit dark; two-digit scores use both digits. For example, 7:12 displays
+`7_:12` and 0:5 displays `0_:_5`, where `_` means LEDs off.
+Default left RGB is `0000FF`, right is `00FF00`, and the
 separator is `202020`, all under the existing global brightness. Colors do not
 change the normal display color. Power off preserves Scoreboard state, and
 power on restores it if it remains the selected mode. LED diagnostics and Show

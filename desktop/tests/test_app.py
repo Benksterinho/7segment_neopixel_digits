@@ -95,7 +95,7 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         await self.app.change_score("LEFT", True)
         self.assertEqual(self.app.worker.execute.await_count, 1)
         self.app.update_preview()
-        self.app.preview_left.set_text.assert_called_with(" 7")
+        self.app.preview_left.set_text.assert_called_with("7 ")
         self.app.preview_right.set_text.assert_called_with("12")
         updated = line.replace(":1|", ":2|").replace("ScoreLeft=7", "ScoreLeft=42")
         updated = updated.replace("ScoreRight=12", "ScoreRight=7")
@@ -104,6 +104,29 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.app.update_preview()
         self.app.preview_left.set_text.assert_called_with("42")
         self.app.preview_right.set_text.assert_called_with(" 7")
+
+    async def test_scoreboard_preview_digit_placement(self):
+        line = self.prepare_scoreboard()
+        cases = (
+            (0, 0, "0 ", " 0"),
+            (3, 1, "3 ", " 1"),
+            (9, 9, "9 ", " 9"),
+            (10, 9, "10", " 9"),
+            (9, 10, "9 ", "10"),
+            (42, 8, "42", " 8"),
+            (8, 42, "8 ", "42"),
+            (10, 10, "10", "10"),
+            (9, 9, "9 ", " 9"),
+        )
+        for revision, (left, right, left_text, right_text) in enumerate(cases, 2):
+            with self.subTest(left=left, right=right):
+                snapshot = line.replace(":1|", f":{revision}|")
+                snapshot = snapshot.replace("ScoreLeft=7", f"ScoreLeft={left}")
+                snapshot = snapshot.replace("ScoreRight=12", f"ScoreRight={right}")
+                self.app.handle_message(parse_message(snapshot))
+                self.app.update_preview()
+                self.app.preview_left.set_text.assert_called_with(left_text)
+                self.app.preview_right.set_text.assert_called_with(right_text)
 
     async def test_scoreboard_bounds_and_independent_color_commands(self):
         line = self.prepare_scoreboard()

@@ -100,9 +100,10 @@ recovery after interrupted OTA remains unverified. Consult the
 1. Upload the checked Scoreboard firmware using the agreed USB or OTA method.
    Record the method and result. Connect the matching desktop app.
 2. Open **Scoreboard** and check default scores 0:0, left blue `0000FF`, right
-   green `00FF00`, a muted neutral colon, visible ones zeros, and dark tens.
+   green `00FF00`, a muted neutral colon, visible outer zeros, and dark inner
+   digits.
 3. Verify both sides independently at 0, 1, 9, 10 and 99. In particular,
-   check 9→10 and 10→9 on each side and confirm stale tens pixels clear.
+   check 9→10 and 10→9 on each side and confirm stale inner pixels clear.
 4. Set 42:7; change left and right colors independently; reset scores and
    confirm colors remain. Check global brightness and normal display color are
    not overwritten.

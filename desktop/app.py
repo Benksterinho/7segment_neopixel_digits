@@ -412,7 +412,7 @@ class Facilitator:
             with ui.column().classes("virtual-display"):
                 self.preview_value = ui.label("----").classes("display-value")
                 with ui.row().classes("score-preview") as self.score_preview:
-                    self.preview_left = ui.label(" 0").classes("display-value")
+                    self.preview_left = ui.label("0 ").classes("display-value")
                     self.preview_colon = ui.label(":").classes("display-value")
                     self.preview_right = ui.label(" 0").classes("display-value")
                 self.score_preview.set_visibility(False)
@@ -680,12 +680,12 @@ class Facilitator:
             assert status.score_left is not None and status.score_right is not None
             assert status.score_color_left is not None and status.score_color_right is not None
             if hasattr(self, "score_preview"):
-                self.preview_left.set_text(f"{status.score_left:2d}")
+                self.preview_left.set_text(f"{status.score_left:<2d}")
                 self.preview_right.set_text(f"{status.score_right:2d}")
                 self.preview_left.style(f"color: #{status.score_color_left}")
                 self.preview_right.style(f"color: #{status.score_color_right}")
                 self.preview_colon.style("color: #808080")
-            value = f"{status.score_left:2d}:{status.score_right:2d}"
+            value = f"{status.score_left:<2d}:{status.score_right:2d}"
             label = "SCOREBOARD" if status.power else "SCOREBOARD · POWER OFF"
         elif status.mode == "TIMER":
             value = status.timer_time

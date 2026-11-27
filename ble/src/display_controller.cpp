@@ -449,9 +449,10 @@ void DisplayController::_render_scoreboard() {
   if (_last_frame_valid && _last_frame_scoreboard &&
       _last_brightness == _brightness && now - _last_show_ms < 1000) return;
   _strip->setBrightness(_brightness);
-  _segments->setModule(0, _score_left >= 10 ? '0' + _score_left / 10 : ' ',
+  _segments->setModule(0, '0' + (_score_left >= 10 ? _score_left / 10 : _score_left),
                        _score_color_left);
-  _segments->setModule(1, '0' + _score_left % 10, _score_color_left);
+  _segments->setModule(1, _score_left >= 10 ? '0' + _score_left % 10 : ' ',
+                       _score_color_left);
   _segments->setModule(2, ':', _strip->Color(32, 32, 32));
   _segments->setModule(3, _score_right >= 10 ? '0' + _score_right / 10 : ' ',
                        _score_color_right);

@@ -17,6 +17,13 @@ static bool allPixelsAre(uint16_t first, uint16_t last, uint32_t color) {
   return true;
 }
 
+static void assertDigit(uint16_t first, uint8_t mask, uint32_t color) {
+  for (uint8_t segment = 0; segment < 7; ++segment) {
+    const uint32_t expected = (mask & (1U << segment)) ? color : 0;
+    assert(allPixelsAre(first + segment * 4, first + (segment + 1) * 4, expected));
+  }
+}
+
 int main() {
 #if defined(EXPECTED_LED_DATA_PIN)
   static_assert(DisplayHardware::DATA_PIN == EXPECTED_LED_DATA_PIN,
@@ -126,52 +133,41 @@ int main() {
   assert(!display.restore_counter(4, true, 0));
 
   display.set_mode(MODE_SCOREBOARD);
-  display.set_scores(0, 0);
   now_ms = 33;
-  display.update();
-  assert(allPixelsAre(0, 28, 0));
-  assert(allPixelsAre(58, 86, 0));
-  assert(allPixelsAre(56, 58, 0x202020));
-  assert(allPixelsAre(86, 87, 0));
-  assert(Adafruit_NeoPixel::last->pixels[28] == 0x0000FF);
-  assert(Adafruit_NeoPixel::last->pixels[87] == 0x00FF00);
-  display.set_scores(1, 9);
-  now_ms += 33;
-  display.update();
-  assert(allPixelsAre(0, 28, 0) && allPixelsAre(58, 86, 0));
-  display.set_scores(9, 10);
-  now_ms += 33;
-  display.update();
-  assert(allPixelsAre(0, 28, 0));
-  assert(!allPixelsAre(58, 86, 0));
-  display.set_scores(10, 9);
-  now_ms += 33;
-  display.update();
-  assert(!allPixelsAre(0, 28, 0));
-  assert(allPixelsAre(58, 86, 0));
-  display.set_scores(42, 7);
-  now_ms += 33;
-  display.update();
-  assert(!allPixelsAre(0, 28, 0) && allPixelsAre(58, 86, 0));
-  display.set_scores(20, 0);
-  now_ms += 33;
-  display.update();
-  display.set_scores(0, 0);
-  now_ms += 33;
-  display.update();
-  assert(allPixelsAre(0, 28, 0) && allPixelsAre(58, 86, 0));
-  display.set_scores(99, 99);
-  now_ms += 33;
-  display.update();
-  display.set_scores(9, 1);
-  now_ms += 33;
-  display.update();
-  assert(allPixelsAre(0, 28, 0) && allPixelsAre(58, 86, 0));
+  struct ScoreFrame {
+    uint8_t left, right, outer_left, inner_left, inner_right, outer_right;
+  };
+  constexpr uint8_t zero = 0x7b, one = 0x60, two = 0x37, three = 0x75;
+  constexpr uint8_t four = 0x6c, eight = 0x7f, nine = 0x7d;
+  const ScoreFrame frames[] = {
+      {0, 0, zero, 0, 0, zero},
+      {3, 1, three, 0, 0, one},
+      {9, 9, nine, 0, 0, nine},
+      {10, 9, one, zero, 0, nine},
+      {9, 10, nine, 0, one, zero},
+      {42, 8, four, two, 0, eight},
+      {8, 42, eight, 0, four, two},
+      {10, 10, one, zero, one, zero},
+      {9, 9, nine, 0, 0, nine},
+      {99, 99, nine, nine, nine, nine},
+      {9, 1, nine, 0, 0, one},
+  };
+  for (const auto& frame : frames) {
+    display.set_scores(frame.left, frame.right);
+    now_ms += 33;
+    display.update();
+    assertDigit(0, frame.outer_left, 0x0000FF);
+    assertDigit(28, frame.inner_left, 0x0000FF);
+    assert(allPixelsAre(56, 58, 0x202020));
+    assertDigit(58, frame.inner_right, 0x00FF00);
+    assert(allPixelsAre(86, 87, 0));
+    assertDigit(87, frame.outer_right, 0x00FF00);
+  }
   display.set_score_color(true, 0x123456);
   display.set_score_color(false, 0xABCDEF);
   now_ms += 33;
   display.update();
-  assert(Adafruit_NeoPixel::last->pixels[28] == 0x123456);
+  assert(Adafruit_NeoPixel::last->pixels[0] == 0x123456);
   assert(Adafruit_NeoPixel::last->pixels[107] == 0xABCDEF);
   display.set_power(false);
   now_ms += 33;
@@ -181,14 +177,14 @@ int main() {
   now_ms += 33;
   display.update();
   assert(display.score(true) == 9 && display.score(false) == 1);
-  assert(Adafruit_NeoPixel::last->pixels[28] == 0x123456);
+  assert(Adafruit_NeoPixel::last->pixels[0] == 0x123456);
   assert(display.start_led_test());
   now_ms += 33;
   display.update();
   display.stop_led_test();
   now_ms += 33;
   display.update();
-  assert(Adafruit_NeoPixel::last->pixels[28] == 0x123456);
+  assert(Adafruit_NeoPixel::last->pixels[0] == 0x123456);
 
   display.set_mode(MODE_COUNTER);
   display.set_counter(0);

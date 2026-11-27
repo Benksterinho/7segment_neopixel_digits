@@ -102,9 +102,10 @@ without changing colors. The boundary buttons are disabled at 0 and 99.
 Left and Right have independent color pickers, initially blue (`#0000FF`) and
 green (`#00FF00`), not fixed semantic labels. Apply each color separately.
 The neutral colon and all digits use global display brightness; neither side
-changes the normal display color. Single-digit values have a dark tens digit,
-including zero. Power off blanks the physical LEDs but preserves state; power
-on restores Scoreboard if it remains the current mode. An active Show effect
+changes the normal display color. Single-digit values, including zero, use
+the outer digit on each side and leave the inner digit dark. Power off blanks
+the physical LEDs but preserves state; power on restores Scoreboard if it
+remains the current mode. An active Show effect
 or LED diagnostic has its existing precedence. A running timer continues and
 takes the display on completion. Scoreboard settings survive BLE reconnect but
 reset to defaults on firmware reboot; the last non-Scoreboard mode is restored
